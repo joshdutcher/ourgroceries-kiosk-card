@@ -25,4 +25,7 @@ node tests/frontend_harness.test.js
 Runs the real card JS in jsdom against a stubbed websocket backend:
 snapshot first paint, optimistic add/cross-off/remove with rollback,
 and the async race cases (navigation during in-flight replies,
-overlapping adds, stale map/initial-load replies).
+overlapping adds, stale map/initial-load replies), plus the
+add-view UX: select-all after choosing an item, quantity in the
+add row on duplicate tap, local row for a brand-new item, and no
+"Added" toast.

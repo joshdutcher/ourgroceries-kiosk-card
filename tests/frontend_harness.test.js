@@ -201,7 +201,7 @@ const noAddedToast = card => {
     check('cold load: items rendered', text(card).includes('Bröd'));
   }
 
-  /* 3. Optimistic add: annotation on tap, Added toast after reply */
+  /* 3. Optimistic add + select-all (the Johan flow) */
   {
     const { window, card } = makeCard({ delay: 250 });
     await sleep(900); // initial load + map
@@ -219,27 +219,36 @@ const noAddedToast = card => {
     // Synchronously after tap, before the 250 ms cloud reply:
     check('optimistic: On Shopping List annotation immediate',
       btn.textContent.includes('On Shopping List list'));
-    check('focus stays in input', root(card).activeElement === input);
-    check('master-list tap: no Added toast before cloud reply',
-      noAddedToast(card));
-    // Poll during add view must not touch the input
+    check('select-all: typed text fully selected',
+      input.value === 'mjöl' && input.selectionStart === 0
+      && input.selectionEnd === input.value.length);
+    check('select-all: focus stays in input',
+      root(card).activeElement === input);
+    check('master-list tap: no Added toast on tap', noAddedToast(card));
+    // Poll during add view must not lose selection
     card._poll();
     await sleep(50);
-    check('poll in add view: typed text untouched',
-      input.value === 'mjöl');
+    check('poll in add view: selection preserved',
+      input.selectionStart === 0
+      && input.selectionEnd === input.value.length);
     await sleep(900); // add + refresh + poll settle
     check('after cloud reply: annotation still there',
       [...root(card).querySelectorAll('.og-add-view-item')]
         .find(b => b.dataset.name === 'Mjölk')
         .textContent.includes('On Shopping List list'));
-    const toast = root(card).querySelector('#og-add-toast');
-    check('master-list tap: Added toast with Edit after cloud reply',
-      toast && toast.classList.contains('visible')
-      && toast.textContent.includes('Added "Mjölk"')
-      && !!root(card).querySelector('#og-toast-edit'));
+    check('after cloud reply: selection still intact',
+      input.value === 'mjöl' && input.selectionStart === 0
+      && input.selectionEnd === 4);
+    check('master-list tap: no Added toast after cloud reply',
+      noAddedToast(card));
+    // Next typed character replaces (browser does this given selection);
+    // simulate the resulting value+input event:
+    input.value = 'ä';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    check('typing after select replaces text', input.value === 'ä');
   }
 
-  /* 4. Enter path clears the field and shows the Added toast */
+  /* 4. Enter path keeps text selected */
   {
     const { window, card } = makeCard({ delay: 100 });
     await sleep(500);
@@ -251,12 +260,12 @@ const noAddedToast = card => {
     input.dispatchEvent(new window.Event('input', { bubbles: true }));
     input.dispatchEvent(new window.KeyboardEvent('keydown',
       { key: 'Enter', bubbles: true }));
-    check('enter: field cleared', input.value === '');
-    check('enter: no Added toast before cloud reply', noAddedToast(card));
+    check('enter: text kept and fully selected',
+      input.value === 'Ägg' && input.selectionStart === 0
+      && input.selectionEnd === 3);
+    check('enter: no Added toast on Enter', noAddedToast(card));
     await sleep(400);
-    const toast = root(card).querySelector('#og-add-toast');
-    check('enter: Added toast after cloud reply',
-      toast && toast.textContent.includes('Added "Ägg"'));
+    check('enter: no Added toast after cloud reply', noAddedToast(card));
     const btn = [...root(card).querySelectorAll('.og-add-view-item')]
       .find(b => b.dataset.name === 'Ägg');
     check('enter: On Shopping List annotation shown',
@@ -296,15 +305,14 @@ const noAddedToast = card => {
     await sleep(400);
   }
 
-  /* 7. Add from list view (autocomplete caller): Added status;
-        edit reachable via the item row's menu button */
+  /* 7. Add from list view (autocomplete caller): no Added status;
+        edit still reachable via the item row's menu button */
   {
     const { card } = makeCard({ delay: 50 });
     await sleep(400);
     await card._addItem('Ägg');
-    check('list-view add: item on list, Added status shown',
-      text(card).includes('Ägg')
-      && text(card).includes('Added "Ägg"'));
+    check('list-view add: item on list, no Added toast/status',
+      text(card).includes('Ägg') && noAddedToast(card));
     const menuBtn = [...root(card).querySelectorAll('.og-item-menu-btn')]
       .find(b => b.closest('.og-item')
         && b.closest('.og-item').textContent.includes('Ägg'));
@@ -319,7 +327,7 @@ const noAddedToast = card => {
       && !!root(card).querySelector('#og-add-trigger'));
   }
 
-  /* Helpers for the add-view rows used below */
+  /* 8. Quantity in add view: second tap shows "Sallad (2)" at once */
   const addRow = (card, name) => [...root(card).querySelectorAll('.og-add-view-item')]
     .find(b => b.dataset.name === name);
   const addRowName = (card, name) => {
@@ -327,6 +335,187 @@ const noAddedToast = card => {
     const el = row && row.querySelector('.og-add-view-item-name');
     return el ? el.textContent : null;
   };
+  {
+    const { card } = makeCard({ delay: 150 });
+    await sleep(700);
+    root(card).querySelector('#og-add-trigger').click();
+    await sleep(50);
+    check('qty: not on list yet, plain name',
+      addRowName(card, 'Sallad') === 'Sallad'
+      && !addRow(card, 'Sallad').textContent.includes('On Shopping List'));
+    addRow(card, 'Sallad').click();
+    check('qty: first tap plain name (no "(1)"), annotation immediate',
+      addRowName(card, 'Sallad') === 'Sallad'
+      && addRow(card, 'Sallad').textContent.includes('On Shopping List list'));
+    await sleep(600); // add + items refresh settle
+    check('qty: after cloud reply still plain name',
+      addRowName(card, 'Sallad') === 'Sallad');
+    addRow(card, 'Sallad').click();
+    check('qty: second tap shows "Sallad (2)" immediately',
+      addRowName(card, 'Sallad') === 'Sallad (2)');
+    // A poll whose items fetch started before the tap must not
+    // overwrite the optimistic quantity with stale data.
+    card._poll();
+    await sleep(80);
+    check('qty: poll during add does not revert quantity',
+      addRowName(card, 'Sallad') === 'Sallad (2)');
+    await sleep(800);
+    check('qty: after cloud reply + poll still "Sallad (2)" + annotation',
+      addRowName(card, 'Sallad') === 'Sallad (2)'
+      && addRow(card, 'Sallad').textContent.includes('On Shopping List list'));
+    addRow(card, 'Sallad').click();
+    check('qty: third tap shows "Sallad (3)" immediately',
+      addRowName(card, 'Sallad') === 'Sallad (3)');
+    await sleep(600);
+    // Back to the list: same representation there.
+    root(card).querySelector('#og-add-back').click();
+    await sleep(50);
+    check('qty: list view shows "Sallad (3)"',
+      text(card).includes('Sallad (3)'));
+  }
+
+  /* 9. Enter twice with the same name increments quantity in add view */
+  {
+    const { window, card } = makeCard({ delay: 100 });
+    await sleep(500);
+    root(card).querySelector('#og-add-trigger').click();
+    await sleep(50);
+    const input = root(card).querySelector('#og-add-input');
+    input.focus();
+    input.value = 'Sallad';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    input.dispatchEvent(new window.KeyboardEvent('keydown',
+      { key: 'Enter', bubbles: true }));
+    await sleep(500);
+    check('qty enter: first Enter plain name, text selected',
+      addRowName(card, 'Sallad') === 'Sallad'
+      && input.selectionStart === 0 && input.selectionEnd === 6);
+    input.dispatchEvent(new window.KeyboardEvent('keydown',
+      { key: 'Enter', bubbles: true }));
+    check('qty enter: second Enter shows "Sallad (2)" immediately',
+      addRowName(card, 'Sallad') === 'Sallad (2)');
+    await sleep(500);
+    check('qty enter: still "(2)" after cloud reply',
+      addRowName(card, 'Sallad') === 'Sallad (2)');
+  }
+
+  /* 10. Failed duplicate add rolls quantity back */
+  {
+    const { card } = makeCard({ delay: 50, failAdd: true, initialItems: [
+      { id: 'i1', name: 'Sallad', crossed_off: false, crossed_off_at: 0,
+        category_id: 'c1', note: '', photo_id: '' },
+    ] });
+    await sleep(800);
+    root(card).querySelector('#og-add-trigger').click();
+    await sleep(80);
+    addRow(card, 'Sallad').click();
+    check('qty rollback: optimistic "(2)" first',
+      addRowName(card, 'Sallad') === 'Sallad (2)');
+    await sleep(300);
+    check('qty rollback: back to plain name, annotation kept',
+      addRowName(card, 'Sallad') === 'Sallad'
+      && addRow(card, 'Sallad').textContent.includes('On Shopping List list'));
+  }
+
+  /* 11. Existing quantity from server; cross-off/remove clear it */
+  {
+    const { card } = makeCard({ delay: 50, initialItems: [
+      { id: 'i1', name: 'Sallad (2)', crossed_off: false, crossed_off_at: 0,
+        category_id: 'c1', note: '', photo_id: '' },
+    ] });
+    await sleep(400);
+    root(card).querySelector('#og-add-trigger').click();
+    await sleep(50);
+    check('qty existing: add row shows "Sallad (2)" + annotation',
+      addRowName(card, 'Sallad') === 'Sallad (2)'
+      && addRow(card, 'Sallad').textContent.includes('On Shopping List list'));
+    root(card).querySelector('#og-add-back').click();
+    await sleep(50);
+    // Cross it off in the list view.
+    [...root(card).querySelectorAll('.og-item-content')]
+      .find(el => el.textContent.includes('Sallad')).click();
+    await sleep(200);
+    root(card).querySelector('#og-add-trigger').click();
+    await sleep(50);
+    check('qty cross-off: add row plain, annotation gone',
+      addRowName(card, 'Sallad') === 'Sallad'
+      && !addRow(card, 'Sallad').textContent.includes('On Shopping List'));
+    root(card).querySelector('#og-add-back').click();
+    await sleep(50);
+    // Uncross via crossed-off name tap.
+    root(card).querySelector('.og-crossed-name').click();
+    await sleep(200);
+    root(card).querySelector('#og-add-trigger').click();
+    await sleep(50);
+    check('qty uncross: add row back to "Sallad (2)" + annotation',
+      addRowName(card, 'Sallad') === 'Sallad (2)'
+      && addRow(card, 'Sallad').textContent.includes('On Shopping List list'));
+    // Remove it (edit view delete is confirm-gated; call the action).
+    await card._removeItem('i1');
+    check('qty remove: map entry gone', !card._itemListMap['sallad']);
+    root(card).querySelector('#og-add-trigger')?.click();
+    await sleep(50);
+    if (root(card).querySelector('#og-add-items')) {
+      check('qty remove: add row plain, annotation gone',
+        addRowName(card, 'Sallad') === 'Sallad'
+        && !addRow(card, 'Sallad').textContent.includes('On Shopping List'));
+    }
+  }
+
+
+  /* 12. Enter-add of a brand-new item: local row is the confirmation */
+  {
+    const { window, card } = makeCard({ delay: 80 });
+    await sleep(500);
+    root(card).querySelector('#og-add-trigger').click();
+    await sleep(50);
+    const input = root(card).querySelector('#og-add-input');
+    input.focus();
+    input.value = 'Kardemumma';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    check('new item: no row before Enter', !addRow(card, 'Kardemumma'));
+    input.dispatchEvent(new window.KeyboardEvent('keydown',
+      { key: 'Enter', bubbles: true }));
+    check('new item: local row + annotation immediate, no toast',
+      !!addRow(card, 'Kardemumma')
+      && addRow(card, 'Kardemumma').textContent.includes('On Shopping List list')
+      && noAddedToast(card));
+    check('new item: typed text still fully selected',
+      input.selectionStart === 0
+      && input.selectionEnd === input.value.length);
+    await sleep(500);
+    check('new item: row + annotation survive cloud reply',
+      !!addRow(card, 'Kardemumma')
+      && addRow(card, 'Kardemumma').textContent.includes('On Shopping List list'));
+    input.dispatchEvent(new window.KeyboardEvent('keydown',
+      { key: 'Enter', bubbles: true }));
+    check('new item: second Enter shows quantity (2) on local row',
+      addRowName(card, 'Kardemumma') === 'Kardemumma (2)');
+    await sleep(500);
+  }
+
+  /* 13. Failed Enter-add of a brand-new item rolls the local row back */
+  {
+    const { window, card } = makeCard({ delay: 50, failAdd: true });
+    await sleep(400);
+    root(card).querySelector('#og-add-trigger').click();
+    await sleep(50);
+    const input = root(card).querySelector('#og-add-input');
+    input.focus();
+    input.value = 'Kardemumma';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    input.dispatchEvent(new window.KeyboardEvent('keydown',
+      { key: 'Enter', bubbles: true }));
+    check('new item fail: optimistic local row first',
+      !!addRow(card, 'Kardemumma'));
+    await sleep(400);
+    check('new item fail: local row + annotation rolled back, error shown',
+      !addRow(card, 'Kardemumma')
+      && !card._itemListMap['kardemumma']
+      && root(card).querySelector('#og-add-toast')
+        .textContent.includes('Failed to add "Kardemumma"'));
+  }
+
   /* 14. Temporary row is inert until the real id arrives */
   {
     const { card, callMsgs } = makeCard({ delay: 50, addDelays: [400] });
@@ -359,7 +548,7 @@ const noAddedToast = card => {
       && !realRow.dataset.id.startsWith('temp-'));
   }
 
-  /* 15. Overlapping adds: one failure rolls back only itself */
+  /* 15. Overlapping adds: quantity, and one failure rolls back only itself */
   {
     const { card } = makeCard({ delay: 30, addDelays: [250, 250] });
     await sleep(400);
@@ -367,12 +556,12 @@ const noAddedToast = card => {
     await sleep(50);
     addRow(card, 'Sallad').click();
     addRow(card, 'Sallad').click();
-    check('overlap: two quick taps annotate immediately',
-      addRow(card, 'Sallad').textContent.includes('On Shopping List list'));
+    check('overlap: two quick taps show (2) immediately',
+      addRowName(card, 'Sallad') === 'Sallad (2)');
     await sleep(900);
-    check('overlap: annotation still there after both settle',
-      addRow(card, 'Sallad').textContent.includes('On Shopping List list')
-      && card._items.some(i => i.name === 'Sallad (2)'));
+    check('overlap: still (2) + annotation after both settle',
+      addRowName(card, 'Sallad') === 'Sallad (2)'
+      && addRow(card, 'Sallad').textContent.includes('On Shopping List list'));
   }
   for (const failIndex of [0, 1]) {
     const { card } = makeCard({ delay: 30, addDelays: [200, 200],
@@ -382,8 +571,8 @@ const noAddedToast = card => {
     await sleep(50);
     addRow(card, 'Sallad').click();
     addRow(card, 'Sallad').click();
-    check(`overlap fail ${failIndex}: optimistic annotation first`,
-      addRow(card, 'Sallad').textContent.includes('On Shopping List list'));
+    check(`overlap fail ${failIndex}: optimistic (2) first`,
+      addRowName(card, 'Sallad') === 'Sallad (2)');
     await sleep(900);
     check(`overlap fail ${failIndex}: one success remains, plain name + annotation`,
       addRowName(card, 'Sallad') === 'Sallad'
@@ -600,10 +789,10 @@ const noAddedToast = card => {
     await sleep(50);
     addRow(card, 'Sallad').click();
     addRow(card, 'Sallad').click();
-    check('overlap both fail: optimistic annotation first',
-      addRow(card, 'Sallad').textContent.includes('On Shopping List list'));
+    check('overlap both fail: optimistic (2) first',
+      addRowName(card, 'Sallad') === 'Sallad (2)');
     await sleep(900);
-    check('overlap both fail: annotation fully rolled back',
+    check('overlap both fail: annotation and quantity fully rolled back',
       addRowName(card, 'Sallad') === 'Sallad'
       && !addRow(card, 'Sallad').textContent.includes('On Shopping List')
       && !card._itemListMap['sallad']
@@ -624,13 +813,13 @@ const noAddedToast = card => {
     input.dispatchEvent(new window.KeyboardEvent('keydown',
       { key: 'Enter', bubbles: true }));
     await sleep(900);
-    check('overlap both fail: no row/annotation for new item',
+    check('overlap both fail: local row for new item removed',
       !addRow(card, 'Kardemumma') && !card._itemListMap['kardemumma']);
   }
 
 
   /* 26. Stale initial-fetch failure must not erase a reconciled add;
-         add view opened during load gets annotations on arrival */
+         add view opened during load gets quantities on arrival */
   {
     let itemsCalls = 0;
     const failOnce = {};
@@ -667,12 +856,34 @@ const noAddedToast = card => {
     await sleep(60);
     card._showAddView();
     await sleep(80);
-    check('add during load: row plain before items arrive',
+    check('add during load: row plain before quantities arrive',
       addRowName(card, 'Mjölk') === 'Mjölk');
     await openPromise;
     await sleep(100);
-    check('add during load: annotation shown when items arrive',
-      addRow(card, 'Mjölk').textContent.includes('On Shopping List list'));
+    check('add during load: row shows (3) when items arrive',
+      addRowName(card, 'Mjölk') === 'Mjölk (3)');
+  }
+
+  /* 27. Add-view quantity lookups are not master x list scans */
+  {
+    const { card } = makeCard({ delay: 30 });
+    await sleep(400);
+    card._masterItems = Array.from({ length: 500 }, (_, i) => ({
+      name: 'Vara' + i, added_count: 0, photo_id: '', note: '',
+    }));
+    card._items = Array.from({ length: 50 }, (_, i) => ({
+      id: 'x' + i, name: 'Vara' + i + ' (2)', crossed_off: false,
+      crossed_off_at: 0, category_id: '', note: '', photo_id: '',
+    }));
+    card._itemsListId = 'L1';
+    card._itemsGeneration += 1;
+    let parseCalls = 0;
+    const originalParse = card._parseQuantity.bind(card);
+    card._parseQuantity = name => { parseCalls += 1; return originalParse(name); };
+    const html = card._buildAddViewHtml();
+    card._parseQuantity = originalParse;
+    check('quantity totals: build is linear, not master x list',
+      html.includes('Vara0 (2)') && parseCalls < 700);
   }
 
   /* 28. Cross then immediately uncross, both fail: server state wins */
