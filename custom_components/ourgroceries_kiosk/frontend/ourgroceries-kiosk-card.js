@@ -195,7 +195,6 @@ class OurGroceriesKioskCard extends HTMLElement {
     this._currentListName = '';
     this._view = 'loading'; // loading, wizard, lists, list, add, edit, categories, settings
     this._editingItem = null;
-    this._editReturnView = null;
     this._editItemCategory = null;
     this._settingsUnlocked = false;
     this._editNameDirty = false;
@@ -206,6 +205,10 @@ class OurGroceriesKioskCard extends HTMLElement {
     this._itemsListId = null;
     this._itemsGeneration = 0;
     this._itemsLoading = false;
+    // Items typed in the add view that the (cached) master list does
+    // not know yet; they get a local add-view row so the add is
+    // visibly confirmed even without an "Added" toast.
+    this._localAddItems = [];
     // Outstanding optimistic membership changes, reconciled into
     // item-list-map replies (see _applyItemListMap), plus a short log
     // of recent changes so a map fetch that started before a tap
@@ -219,7 +222,7 @@ class OurGroceriesKioskCard extends HTMLElement {
     this._pendingAddCountByList = {};
     // In-flight mutations per list.  Item reads wait for these and
     // retry if one starts mid-read, so a pre-mutation reply can
-    // never overwrite optimistic rows.
+    // never overwrite optimistic rows/quantities.
     this._pendingMutationsByList = {};
     this._mutationEpochByList = {};
     this._mutationWaitersByList = {};
@@ -228,6 +231,7 @@ class OurGroceriesKioskCard extends HTMLElement {
     // state over a newer one.
     this._itemMutationChains = {};
     this._itemMutationPending = {};
+    this._quantityTotalsCache = null;
     this._lastSnapshotJson = '';
     this._domBuilt = false;
     this._addViewHtmlCache = null;
@@ -406,6 +410,13 @@ class OurGroceriesKioskCard extends HTMLElement {
     this._masterItems = catResult.master_items || [];
     this._masterNotes = {};
     for (const mi of this._masterItems) { if (mi.note) this._masterNotes[this._itemKey(mi.name)] = mi.note; }
+    // Local rows for typed items retire once the master list knows
+    // the item; until then they survive categories refreshes (the
+    // backend caches master data for minutes).
+    const masterKeys = new Set(this._masterItems.map(
+      mi => this._itemKey(typeof mi === 'string' ? mi : mi.name)));
+    this._localAddItems = this._localAddItems.filter(
+      name => !masterKeys.has(this._itemKey(name)));
     this._invalidateAddViewCache();
   }
 
@@ -444,6 +455,7 @@ class OurGroceriesKioskCard extends HTMLElement {
         category_name_to_id: this._categoryNameToId,
         category_id_map: this._categoryIdMap,
         master_items: this._masterItems,
+        local_add_items: this._localAddItems,
         item_list_map: this._itemListMap,
       };
       const json = JSON.stringify(snapshot);
@@ -485,6 +497,9 @@ class OurGroceriesKioskCard extends HTMLElement {
       this._categoryNameToId = snapshot.category_name_to_id || {};
       this._categoryIdMap = snapshot.category_id_map || {};
       this._masterItems = snapshot.master_items || [];
+      this._localAddItems = Array.isArray(snapshot.local_add_items)
+        ? snapshot.local_add_items.filter(n => typeof n === 'string' && n.trim())
+        : [];
       this._masterNotes = {};
       for (const mi of this._masterItems) { if (mi.note) this._masterNotes[this._itemKey(mi.name)] = mi.note; }
       this._itemListMap = this._normalizeItemListMap(snapshot.item_list_map);
@@ -552,7 +567,7 @@ class OurGroceriesKioskCard extends HTMLElement {
     } else if (!loadFailed) {
       // Refresh the snapshot view in place.  Views the user may already
       // have moved into (add/edit/settings) keep their DOM — and with
-      // it focus in the add input — untouched.
+      // it focus and text selection in the add input — untouched.
       if (targetName && this._currentListId === snapshotListId) {
         // Only reconcile the snapshot's target list while the user is
         // still on it.  A different current list here means they
@@ -576,7 +591,8 @@ class OurGroceriesKioskCard extends HTMLElement {
       if (this._view === 'add') {
         // Master data just arrived: rebuild the add list, then restore
         // the filter for whatever the user has typed meanwhile.  The
-        // input element itself is not replaced, so its focus survives.
+        // input element itself is not replaced, so its focus and text
+        // selection survive.
         const root = this._getRoot();
         const input = root && root.querySelector('#og-add-input');
         this._populateAddViewItems();
@@ -635,7 +651,7 @@ class OurGroceriesKioskCard extends HTMLElement {
         const generation = this._itemsGeneration;
         try {
           const result = await this._fetchListItems(listId);
-          // A tap during the fetch already updated the annotation
+          // A tap during the fetch already updated quantity/annotation
           // optimistically; this reply predates it and must not win.
           // Neither may it land in another list opened meanwhile.
           if (result && this._currentListId === listId
@@ -823,8 +839,8 @@ class OurGroceriesKioskCard extends HTMLElement {
     this._itemsLoading = false;
     if (this._view === 'list') this._renderListItems();
     // The user may already be in the add view, whose rows rendered
-    // before items arrived; refresh their annotations in place (the
-    // input element and its focus are untouched).
+    // before quantities arrived; refresh them in place (the input
+    // element, focus and selection are untouched).
     this._refreshAddViewItems();
     this._saveSnapshot();
   }
@@ -1063,8 +1079,8 @@ class OurGroceriesKioskCard extends HTMLElement {
   /* Quantity lives in the item name itself: the server merges a
    * duplicate add into "sallad (2)", and the list view renders that
    * name as-is.  Identity is therefore the base name — the map, the
-   * master-list rows and duplicate detection all key on it, so the
-   * annotation matches the master row even at quantity 2+. */
+   * master-list rows and duplicate detection all key on it, while the
+   * add row shows the current list's quantity as "sallad (2)". */
 
   _itemKey(name) {
     return this._parseQuantity((name || '').trim()).baseName.toLowerCase();
@@ -1161,6 +1177,51 @@ class OurGroceriesKioskCard extends HTMLElement {
     }
     this._itemListMap = normalized;
     this._refreshAddViewItems();
+  }
+
+  // Base-name quantity totals for the current list, built once per
+  // items state.  Add-view rendering asks for every master row
+  // (2,000+ on a long-lived account); rescanning the shopping list
+  // per row meant hundreds of thousands of quantity parses per
+  // refresh on the UI thread.
+  _quantityTotals() {
+    const cache = this._quantityTotalsCache;
+    if (cache && cache.items === this._items
+      && cache.generation === this._itemsGeneration
+      && cache.itemsListId === this._itemsListId
+      && cache.currentListId === this._currentListId) {
+      return cache.totals;
+    }
+    const totals = {};
+    if (!this._itemsListId || this._itemsListId === this._currentListId) {
+      for (const item of this._items) {
+        if (item.crossed_off) continue;
+        const parsed = this._parseQuantity(item.name.trim());
+        const key = parsed.baseName.toLowerCase();
+        totals[key] = (totals[key] || 0) + parsed.quantity;
+      }
+    }
+    this._quantityTotalsCache = {
+      items: this._items,
+      generation: this._itemsGeneration,
+      itemsListId: this._itemsListId,
+      currentListId: this._currentListId,
+      totals,
+    };
+    return totals;
+  }
+
+  _currentListQuantity(name) {
+    return this._quantityTotals()[this._itemKey(name)] || 0;
+  }
+
+  _addViewDisplayName(name, key, totals) {
+    const quantity = totals
+      ? (totals[key || this._itemKey(name)] || 0)
+      : this._currentListQuantity(name);
+    return quantity > 1
+      ? this._formatWithQuantity(this._parseQuantity(name.trim()).baseName, quantity)
+      : name.trim();
   }
 
   _setOnList(name, listName, present) {
@@ -1376,8 +1437,24 @@ class OurGroceriesKioskCard extends HTMLElement {
 
   /* ---- Add / Remove item ---- */
 
+  _selectAddInputText() {
+    // After choosing an item, mark the typed text in full so the next
+    // thing typed replaces it instead of appending to it.  Only when
+    // the user actually typed something: tapping items with an empty
+    // field must not pop the keyboard up.  Called synchronously from
+    // the tap/Enter handler, before any await, and nothing in the
+    // add/poll refresh paths replaces the input element, so focus and
+    // selection survive the background updates.
+    const root = this._getRoot();
+    const input = root && root.querySelector('#og-add-input, #og-input');
+    if (!input || !input.value) return;
+    input.focus({ preventScroll: true });
+    input.select();
+    try { input.setSelectionRange(0, input.value.length); } catch (_) {}
+  }
+
   // After the last in-flight add for a list settles, replace the
-  // optimistic rows with server data (real ids).  While
+  // optimistic rows with server data (real ids/quantities).  While
   // another add is still pending its optimistic contribution is not
   // on the server yet, so refreshing then could overwrite it; that
   // add refreshes when it settles instead.
@@ -1416,7 +1493,7 @@ class OurGroceriesKioskCard extends HTMLElement {
         // created: a later overlapping tap reads the first tap's
         // optimistic annotation, and treating that as pre-existing
         // would keep the annotation even if every add fails.
-        count: 0, succeeded: 0, wasOnList,
+        count: 0, succeeded: 0, wasOnList, localRow: false,
       });
     pending.count += 1;
     this._pendingAddCountByList[listId] =
@@ -1428,11 +1505,17 @@ class OurGroceriesKioskCard extends HTMLElement {
     // annotation and the list itself reflect the add immediately,
     // not after the cloud roundtrip (or the next 30 s poll).  A
     // duplicate add merges server-side into quantity in the name
-    // ("sallad" -> "sallad (2)"); the refresh after the add settles
-    // picks that name up.
+    // ("sallad" -> "sallad (2)"), so mirror that here: the add row
+    // must show "sallad (2)" on the second tap, not plain "sallad"
+    // until the list view is reopened.
     this._itemsGeneration += 1;
     let tempItem = null;
-    if (!existing) {
+    if (existing) {
+      const current = this._parseQuantity(existing.name.trim());
+      existing.name = this._formatWithQuantity(
+        current.baseName, current.quantity + parsed.quantity);
+      this._renderListItemsIfCurrent(listId);
+    } else {
       const categoryName = this._masterCategories[key] || '';
       tempItem = {
         id: `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -1449,7 +1532,31 @@ class OurGroceriesKioskCard extends HTMLElement {
       this._renderListItemsIfCurrent(listId);
     }
     this._setOnList(name, listName, true);
+    // An item the master list does not know yet (typed + Enter, and
+    // master data is cached for minutes) has no add-view row to
+    // carry the annotation, so give it a local one: that row is the
+    // visible confirmation, with no toast on top of the list.
+    const isKnown = this._masterItems.some(
+      mi => this._itemKey(typeof mi === 'string' ? mi : mi.name) === key)
+      || this._localAddItems.some(n => this._itemKey(n) === key);
+    if (!isKnown) {
+      this._localAddItems = [...this._localAddItems, parsed.baseName];
+      pending.localRow = true;
+      if (this._view === 'add') {
+        const root = this._getRoot();
+        const input = root && root.querySelector('#og-add-input');
+        this._populateAddViewItems();
+        if (input && input.value.trim()) {
+          this._filterAddViewItems(input.value.trim());
+        }
+      }
+    }
+    // _setOnList is a no-op when the item was already on the list
+    // (the duplicate-tap case), so refresh the row explicitly.
     this._refreshAddViewItems();
+    this._selectAddInputText();
+    // No "Added" toast: the "On X list" annotation above already
+    // confirms the add on tap, so a toast would only cover the list.
 
     let succeeded = false;
     try {
@@ -1460,12 +1567,20 @@ class OurGroceriesKioskCard extends HTMLElement {
     } catch (err) {
       console.error('OG Kiosk: add item failed', err);
       this._bumpItemsGenerationIfCurrent(listId);
-      // Roll back the optimistic row, but only while it is still
-      // the displayed object.  If a refresh already replaced it
-      // with server data, that data excludes the failed add.
-      if (this._currentListId === listId && tempItem
-        && this._items.includes(tempItem)) {
-        this._items = this._items.filter(i => i !== tempItem);
+      // Roll back only this tap's quantity, and only while the
+      // optimistic row is still the displayed object.  If a refresh
+      // already replaced it with server data, that data already
+      // excludes the failed add.
+      const local = tempItem || existing;
+      if (this._currentListId === listId && local
+        && this._items.includes(local)) {
+        const current = this._parseQuantity(local.name.trim());
+        const quantity = current.quantity - parsed.quantity;
+        if (quantity < 1) {
+          this._items = this._items.filter(i => i !== local);
+        } else {
+          local.name = this._formatWithQuantity(current.baseName, quantity);
+        }
         this._renderListItemsIfCurrent(listId);
       }
       // The annotation goes only when no other add for this item is
@@ -1474,10 +1589,22 @@ class OurGroceriesKioskCard extends HTMLElement {
       if (pending.count <= 1 && pending.succeeded === 0
         && !pending.wasOnList) {
         this._setOnList(name, listName, false);
+        if (pending.localRow) {
+          this._localAddItems = this._localAddItems.filter(
+            n => this._itemKey(n) !== key);
+          if (this._view === 'add') {
+            const root = this._getRoot();
+            const input = root && root.querySelector('#og-add-input');
+            this._populateAddViewItems();
+            if (input && input.value.trim()) {
+              this._filterAddViewItems(input.value.trim());
+            }
+          }
+        }
       }
       this._refreshAddViewItems();
       if (this._currentListId === listId && this._view === 'add') {
-        this._showAddViewStatus(`Failed to add "${name}"`);
+        this._showAddViewError(`Failed to add "${name}"`);
       } else if (this._currentListId === listId) {
         this._showStatus(`Failed to add "${name}"`, 'error');
       }
@@ -1492,18 +1619,7 @@ class OurGroceriesKioskCard extends HTMLElement {
     // overlapping add settles (also after a failure, so a succeeded
     // overlapping add does not stay a pending temporary row).
     await this._refreshItemsAfterAdds(listId);
-    if (succeeded) {
-      this._saveSnapshot();
-      if (this._currentListId === listId && this._view === 'add') {
-        const added = this._items.find(
-          i => !i.crossed_off && !i.pending
-            && this._itemKey(i.name) === key);
-        this._showAddViewStatus(
-          `Added "${name}"`, added ? added.id : null);
-      } else if (this._currentListId === listId) {
-        this._showStatus(`Added "${name}"`, 'success');
-      }
-    }
+    if (succeeded) this._saveSnapshot();
   }
 
   _removeItem(itemId) {
@@ -1636,7 +1752,17 @@ class OurGroceriesKioskCard extends HTMLElement {
       }
       if (mi && mi.photo_id) photoMap[key] = mi.photo_id;
     }
+    // Local rows for typed items the master list does not know yet,
+    // so their "On X list" annotation has somewhere to show.
+    for (const name of this._localAddItems) {
+      const key = this._itemKey(name);
+      if (key && !allItems.some(
+        entry => this._itemKey(entry.name) === key)) {
+        allItems.push({ name: name.trim(), addedCount: 0 });
+      }
+    }
     allItems.sort((a, b) => b.addedCount - a.addedCount);
+    const totals = this._quantityTotals();
     let html = '';
     for (const entry of allItems) {
       const name = entry.name;
@@ -1653,7 +1779,7 @@ class OurGroceriesKioskCard extends HTMLElement {
       html += `
         <button class="og-add-view-item" data-name="${this._escAttr(name)}">
           <div class="og-add-view-item-text">
-            <span class="og-add-view-item-name">${this._escHtml(name)}</span>
+            <span class="og-add-view-item-name">${this._escHtml(this._addViewDisplayName(name, key, totals))}</span>
             ${note ? `<span class="og-add-view-note">${this._escHtml(note)}</span>` : ''}
             ${subtitle}
           </div>
@@ -1716,10 +1842,10 @@ class OurGroceriesKioskCard extends HTMLElement {
         if (e.key === 'Enter') {
           const name = input.value.trim();
           if (name) {
+            // Keep the typed text, fully selected (see
+            // _selectAddInputText), so typing the next item replaces
+            // it.  The filtered list stays as it is until then.
             this._addItem(name);
-            input.value = '';
-            if (clearBtn) clearBtn.classList.add('hidden');
-            this._filterAddViewItems('');
           }
         }
       });
@@ -1770,10 +1896,13 @@ class OurGroceriesKioskCard extends HTMLElement {
     const container = root.querySelector('#og-add-items');
     if (!container) return;
 
+    const totals = this._quantityTotals();
     container.querySelectorAll('.og-add-view-item').forEach(btn => {
       const name = btn.dataset.name || '';
       const key = this._itemKey(name);
       const lists = this._itemListMap[key] || [];
+      const nameEl = btn.querySelector('.og-add-view-item-name');
+      if (nameEl) nameEl.textContent = this._addViewDisplayName(name, key, totals);
       const subtitle = btn.querySelector('.og-add-view-on-list');
 
       if (lists.length > 0 && !subtitle) {
@@ -1796,32 +1925,18 @@ class OurGroceriesKioskCard extends HTMLElement {
     });
   }
 
-  _showAddViewStatus(message, editItemId) {
+  _showAddViewError(message) {
+    // Error toast only: a successful add is confirmed by the
+    // "On X list" annotation itself, with no toast on top of the list.
     const root = this._getRoot();
     const el = root && root.querySelector('#og-add-toast');
     if (!el) return;
     if (this._statusTimeoutId) clearTimeout(this._statusTimeoutId);
-    el.innerHTML = `
-      <span class="og-add-toast-text">${this._escHtml(message)}</span>
-      ${editItemId ? '<button class="og-add-toast-action" id="og-toast-edit">Edit</button>' : ''}
-    `;
+    el.textContent = message;
     el.classList.remove('hidden');
     el.classList.add('visible');
     // Prevent any tap on the toast from stealing focus/closing keyboard
     el.onmousedown = (e) => e.preventDefault();
-    const editBtn = el.querySelector('#og-toast-edit');
-    if (editBtn) {
-      const openEdit = (e) => {
-        e.preventDefault();
-        el.classList.remove('visible');
-        el.classList.add('hidden');
-        if (this._statusTimeoutId) clearTimeout(this._statusTimeoutId);
-        this._editReturnView = 'add';
-        this._showEditView(editItemId);
-      };
-      editBtn.addEventListener('touchend', openEdit);
-      editBtn.addEventListener('click', openEdit);
-    }
     this._statusTimeoutId = setTimeout(() => {
       el.classList.remove('visible');
       el.classList.add('hidden');
@@ -1944,13 +2059,7 @@ class OurGroceriesKioskCard extends HTMLElement {
     if (this._editNameDirty && this._editingItem) this._handleEditNameSave();
     if (this._editNoteDirty && this._editingItem) this._handleEditNoteSave();
     this._editingItem = null;
-    const returnToAdd = this._editReturnView === 'add';
-    this._editReturnView = null;
-    if (returnToAdd) {
-      this._showAddView();
-    } else {
-      this._renderListView();
-    }
+    this._renderListView();
   }
 
   async _handleEditNameSave() {
@@ -2542,10 +2651,10 @@ class OurGroceriesKioskCard extends HTMLElement {
       if (onList) html += '<span class="ac-on-list">(on list)</span>';
       div.innerHTML = html;
       div.addEventListener('click', () => {
-        input.value = c.text;
+        // Keep the typed text fully selected so the next item typed
+        // replaces it (handled in _addItem).
         this._hideAutocomplete();
         this._addItem(c.text);
-        input.value = '';
       });
       dropdown.appendChild(div);
     });
@@ -2939,15 +3048,8 @@ class OurGroceriesKioskCard extends HTMLElement {
         opacity: 1; transition: opacity 0.25s ease;
         pointer-events: auto;
       }
-      .og-add-toast.hidden { opacity: 0; pointer-events: none; }
+      .og-add-toast.hidden { display: none; }
       .og-add-toast.visible { opacity: 1; }
-      .og-add-toast-text { flex: 1; }
-      .og-add-toast-action {
-        background: none; border: none; color: var(--accent-color, #4caf50);
-        font-size: 15px; font-weight: 700; text-transform: uppercase;
-        cursor: pointer; padding: 0 0 0 16px; touch-action: manipulation;
-      }
-      .og-add-toast-action:active { opacity: 0.7; }
       .og-add-view-body {
         display: flex; flex-direction: column;
       }
