@@ -1,5 +1,6 @@
 """OurGroceries Kiosk — HACS integration for managing OurGroceries lists."""
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -62,31 +63,58 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = api
 
-    # Register the frontend card as a static resource
-    await hass.http.async_register_static_paths(
-        [StaticPathConfig(
-            CARD_URL,
-            CARD_JS_PATH,
-            cache_headers=False,
-        )]
-    )
+    # Static path, WebSocket handlers and the photo view are global:
+    # register them once, not once per config entry / reload.  Registering
+    # the same Lovelace resource repeatedly is how duplicate resource
+    # entries (same URL listed twice) accumulated.
+    if not hass.data[DOMAIN].get("_registered"):
+        hass.data[DOMAIN]["_registered"] = True
+
+        # Register the frontend card as a static resource.  The URL is
+        # versioned with a content hash (see below), so browsers may
+        # cache the JS aggressively; a changed file gets a new URL.
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(
+                CARD_URL,
+                CARD_JS_PATH,
+                cache_headers=True,
+            )]
+        )
+
+        # Register WebSocket handlers
+        _register_websocket_handlers(hass)
+
+        # Register photo proxy endpoint
+        hass.http.register_view(OurGroceriesPhotoView())
 
     # Register as a Lovelace resource with cache-busting hash
-    card_url_versioned = f"{CARD_URL}?v={_js_cache_hash()}"
+    js_hash = await hass.async_add_executor_job(_js_cache_hash)
+    card_url_versioned = f"{CARD_URL}?v={js_hash}"
     await _async_register_lovelace_resource(hass, card_url_versioned)
 
-    # Register WebSocket handlers
-    _register_websocket_handlers(hass)
-
-    # Register photo proxy endpoint
-    hass.http.register_view(OurGroceriesPhotoView())
+    # Warm the backend cache in the background so the first card load
+    # after a restart does not wait for the (slow) master list fetch.
+    hass.data[DOMAIN][f"{entry.entry_id}_warm_task"] = (
+        hass.async_create_background_task(
+            api.warm_cache(), f"{DOMAIN}_warm_cache"
+        )
+    )
 
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-    hass.data[DOMAIN].pop(entry.entry_id, None)
+    warm_task = hass.data[DOMAIN].pop(f"{entry.entry_id}_warm_task", None)
+    if warm_task is not None and not warm_task.done():
+        warm_task.cancel()
+        try:
+            await warm_task
+        except asyncio.CancelledError:
+            pass
+    api = hass.data[DOMAIN].pop(entry.entry_id, None)
+    if api is not None:
+        await api.close()
     return True
 
 
@@ -98,15 +126,34 @@ async def _async_register_lovelace_resource(
         resources = hass.data.get("lovelace", {})
         if hasattr(resources, "resources"):
             res_collection = resources.resources
-            for item in res_collection.async_items():
-                item_url = item.get("url", "")
-                if CARD_URL in item_url:
-                    if item_url != versioned_url:
-                        await res_collection.async_update_item(
-                            item["id"], {"url": versioned_url}
-                        )
-                        _LOGGER.info("Updated Lovelace resource: %s", versioned_url)
-                    return
+            # async_items() does not read storage: if this setup runs
+            # before Lovelace has loaded its resources, the existing
+            # entry is invisible and a duplicate gets created next
+            # to it (observed on a Core restart).  Force the load.
+            if not getattr(res_collection, "loaded", True):
+                await res_collection.async_load()
+                res_collection.loaded = True
+            matches = [
+                item for item in res_collection.async_items()
+                if CARD_URL in item.get("url", "")
+            ]
+            if matches:
+                keep, duplicates = matches[0], matches[1:]
+                # Self-heal duplicates left by earlier registrations:
+                # previously this returned on the first match and the
+                # extra entries were never cleaned up.
+                for duplicate in duplicates:
+                    await res_collection.async_delete_item(duplicate["id"])
+                    _LOGGER.info(
+                        "Removed duplicate Lovelace resource: %s",
+                        duplicate.get("url", ""),
+                    )
+                if keep.get("url", "") != versioned_url:
+                    await res_collection.async_update_item(
+                        keep["id"], {"url": versioned_url}
+                    )
+                    _LOGGER.info("Updated Lovelace resource: %s", versioned_url)
+                return
             await res_collection.async_create_item(
                 {"url": versioned_url, "res_type": "module"}
             )
@@ -149,10 +196,13 @@ class OurGroceriesPhotoView(HomeAssistantView):
 
 def _get_api(hass: HomeAssistant) -> OurGroceriesAPI:
     """Get the first available API instance."""
-    apis = hass.data.get(DOMAIN, {})
+    apis = [
+        value for value in hass.data.get(DOMAIN, {}).values()
+        if isinstance(value, OurGroceriesAPI)
+    ]
     if not apis:
         raise ValueError("OurGroceries Kiosk integration not configured")
-    return next(iter(apis.values()))
+    return apis[0]
 
 
 def _register_websocket_handlers(hass: HomeAssistant) -> None:
