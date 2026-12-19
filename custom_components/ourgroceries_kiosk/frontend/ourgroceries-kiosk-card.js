@@ -1711,17 +1711,24 @@ class OurGroceriesKioskCard extends HTMLElement {
     } catch (err) {
       console.error('OG Kiosk: add item failed', err);
       this._bumpItemsGenerationIfCurrent(listId);
-      // Roll back only this tap's quantity, and only while the
-      // optimistic row is still the displayed object.  If a refresh
-      // already replaced it with server data, that data already
-      // excludes the failed add.
+      // Roll back only this tap's quantity.  A duplicate add
+      // mutated the existing row object, so adjust that object
+      // even if it is not currently displayed — e.g. a removal
+      // of the same row is in flight and will restore this very
+      // object if it fails; skipping the rollback then would
+      // resurrect the failed add's quantity.  If a refresh
+      // already replaced the row with server data, adjusting the
+      // detached object is harmless.  A temporary row, by
+      // contrast, is only rolled back while displayed.
       const local = tempItem || existing;
-      if (this._currentListId === listId && local
-        && this._items.includes(local)) {
+      if (local && (existing || (this._currentListId === listId
+          && this._items.includes(local)))) {
         const current = this._parseQuantity(local.name.trim());
         const quantity = current.quantity - parsed.quantity;
         if (quantity < 1) {
-          this._items = this._items.filter(i => i !== local);
+          if (this._currentListId === listId) {
+            this._items = this._items.filter(i => i !== local);
+          }
         } else {
           local.name = this._formatWithQuantity(current.baseName, quantity);
         }

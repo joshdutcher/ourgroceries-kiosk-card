@@ -425,7 +425,7 @@ const noAddedToast = card => {
   {
     const { card } = makeCard({ delay: 50, failAdd: true, initialItems: [
       { id: 'i1', name: 'Sallad', crossed_off: false, crossed_off_at: 0,
-        category_id: 'c1', note: '', photo_id: '' },
+        category_id: 'c1', note: '', photo_url: '' },
     ] });
     await sleep(800);
     root(card).querySelector('#og-add-trigger').click();
@@ -443,7 +443,7 @@ const noAddedToast = card => {
   {
     const { card } = makeCard({ delay: 50, initialItems: [
       { id: 'i1', name: 'Sallad (2)', crossed_off: false, crossed_off_at: 0,
-        category_id: 'c1', note: '', photo_id: '' },
+        category_id: 'c1', note: '', photo_url: '' },
     ] });
     await sleep(400);
     root(card).querySelector('#og-add-trigger').click();
@@ -905,11 +905,11 @@ const noAddedToast = card => {
     const { card } = makeCard({ delay: 30 });
     await sleep(400);
     card._masterItems = Array.from({ length: 500 }, (_, i) => ({
-      name: 'Vara' + i, added_count: 0, photo_id: '', note: '',
+      name: 'Vara' + i, added_count: 0, photo_url: '', note: '',
     }));
     card._items = Array.from({ length: 50 }, (_, i) => ({
       id: 'x' + i, name: 'Vara' + i + ' (2)', crossed_off: false,
-      crossed_off_at: 0, category_id: '', note: '', photo_id: '',
+      crossed_off_at: 0, category_id: '', note: '', photo_url: '',
     }));
     card._itemsListId = 'L1';
     card._itemsGeneration += 1;
@@ -963,9 +963,9 @@ const noAddedToast = card => {
   {
     const { card, getItems } = makeCard({ delay: 150, initialItems: [
       { id: 'i1', name: 'Bröd', crossed_off: true, crossed_off_at: 1,
-        category_id: 'c1', note: '', photo_id: '' },
+        category_id: 'c1', note: '', photo_url: '' },
       { id: 'i2', name: 'Ägg', crossed_off: true, crossed_off_at: 2,
-        category_id: 'c1', note: '', photo_id: '' },
+        category_id: 'c1', note: '', photo_url: '' },
     ] });
     await sleep(1200);
     root(card).querySelector('.og-crossed-name').click(); // uncross Bröd
@@ -990,6 +990,25 @@ const noAddedToast = card => {
     check('serialize delete: cross-off in flight is deleted, not hidden',
       !card._items.some(i => i.name === 'Bröd')
       && !getItems().some(i => i.name === 'Bröd'));
+  }
+
+
+  /* 29c. Duplicate add + remove of same row, both fail */
+  {
+    const failOnce = {};
+    const { card, getItems } = makeCard({ delay: 150, failOnce });
+    await sleep(1200);
+    failOnce['ourgroceries_kiosk/add_item'] = 1;
+    failOnce['ourgroceries_kiosk/remove_item'] = 1;
+    const addPromise = card._addItem('Bröd'); // optimistic Bröd (2)
+    await sleep(30);
+    const removePromise = card._removeItem('i1');
+    await Promise.allSettled([addPromise, removePromise]);
+    await sleep(600);
+    check('serialize add/remove: both fail restores original quantity',
+      card._items.some(i => i.name === 'Bröd' && !i.crossed_off)
+      && !card._items.some(i => i.name === 'Bröd (2)')
+      && getItems().some(i => i.name === 'Bröd'));
   }
 
 
