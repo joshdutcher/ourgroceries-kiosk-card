@@ -510,8 +510,8 @@ const noAddedToast = card => {
     // the add has landed; back skips categorization.
     check('new item: category picker opens after add lands',
       card._view === 'categories' && text(card).includes('Kardemumma')
-      && !!root(card).querySelector('#og-cat-back'));
-    root(card).querySelector('#og-cat-back').click();
+      && !!root(card).querySelector('#og-cat-cancel'));
+    root(card).querySelector('#og-cat-cancel').click();
     await sleep(120);
     const input2 = root(card).querySelector('#og-add-input');
     check('new item: back returns to add view, text kept + selected',
@@ -1010,7 +1010,7 @@ const noAddedToast = card => {
   {
     // Master-row tap on uncategorized Kaffe, choose Skafferi.
     const { window, card, callMsgs } = makeCard({ delay: 60 });
-    await sleep(500);
+    await sleep(800);
     root(card).querySelector('#og-add-trigger').click();
     await sleep(50);
     const input = root(card).querySelector('#og-add-input');
@@ -1021,10 +1021,14 @@ const noAddedToast = card => {
     check('cat prompt: annotation immediate, picker not yet open',
       addRow(card, 'Kaffe').textContent.includes('On Shopping List list')
       && card._view === 'add');
-    await sleep(400);
+    await sleep(700);
     check('cat prompt: picker opens for Kaffe after add lands',
       card._view === 'categories' && text(card).includes('Kaffe')
-      && !!catBtn(card, 'Skafferi') && !!catBtn(card, 'Uncategorized'));
+      && !!catBtn(card, 'Skafferi') && !catBtn(card, 'Uncategorized')
+      && text(card).includes('Choose a category')
+      && text(card).includes('Choose a category for Kaffe')
+      && root(card).querySelector('#og-cat-cancel').textContent === 'Cancel'
+      && root(card).querySelector('#og-cat-keep').textContent === 'Keep uncategorized');
     catBtn(card, 'Skafferi').click();
     await sleep(150);
     const input2 = root(card).querySelector('#og-add-input');
@@ -1044,7 +1048,7 @@ const noAddedToast = card => {
       && card._items.find(i => i.name === 'Kaffe').category_id === 'c2');
     // Now categorized: duplicate tap must not reopen the picker.
     addRow(card, 'Kaffe').click();
-    await sleep(400);
+    await sleep(700);
     check('cat prompt: categorized duplicate tap opens no picker',
       card._view === 'add'
       && addRowName(card, 'Kaffe') === 'Kaffe (2)');
@@ -1052,11 +1056,11 @@ const noAddedToast = card => {
   {
     // Categorized item: no picker, flow unchanged.
     const { card } = makeCard({ delay: 60 });
-    await sleep(500);
+    await sleep(800);
     root(card).querySelector('#og-add-trigger').click();
     await sleep(50);
     addRow(card, 'Mjölk').click();
-    await sleep(400);
+    await sleep(700);
     check('cat prompt: categorized tap opens no picker',
       card._view === 'add'
       && addRow(card, 'Mjölk').textContent.includes('On Shopping List list'));
@@ -1064,7 +1068,7 @@ const noAddedToast = card => {
   {
     // Enter with a brand-new item, choose a category.
     const { window, card, callMsgs } = makeCard({ delay: 60 });
-    await sleep(500);
+    await sleep(800);
     root(card).querySelector('#og-add-trigger').click();
     await sleep(50);
     const input = root(card).querySelector('#og-add-input');
@@ -1073,7 +1077,7 @@ const noAddedToast = card => {
     input.dispatchEvent(new window.Event('input', { bubbles: true }));
     input.dispatchEvent(new window.KeyboardEvent('keydown',
       { key: 'Enter', bubbles: true }));
-    await sleep(400);
+    await sleep(700);
     check('cat prompt enter: picker opens for new item',
       card._view === 'categories' && text(card).includes('Tahini'));
     catBtn(card, 'Skafferi').click();
@@ -1097,7 +1101,7 @@ const noAddedToast = card => {
   {
     // Choosing Uncategorized skips without sending anything.
     const { window, card, callMsgs } = makeCard({ delay: 60 });
-    await sleep(500);
+    await sleep(800);
     root(card).querySelector('#og-add-trigger').click();
     await sleep(50);
     const input = root(card).querySelector('#og-add-input');
@@ -1106,9 +1110,9 @@ const noAddedToast = card => {
     input.dispatchEvent(new window.Event('input', { bubbles: true }));
     input.dispatchEvent(new window.KeyboardEvent('keydown',
       { key: 'Enter', bubbles: true }));
-    await sleep(400);
+    await sleep(700);
     check('cat prompt skip: picker opens', card._view === 'categories');
-    catBtn(card, 'Uncategorized').click();
+    root(card).querySelector('#og-cat-keep').click();
     await sleep(150);
     check('cat prompt skip: back in add view, nothing sent, still uncategorized',
       card._view === 'add'
@@ -1119,11 +1123,11 @@ const noAddedToast = card => {
   {
     // Failed add: no picker.
     const { card } = makeCard({ delay: 60, failAdd: true });
-    await sleep(500);
+    await sleep(800);
     root(card).querySelector('#og-add-trigger').click();
     await sleep(50);
     addRow(card, 'Kaffe').click();
-    await sleep(400);
+    await sleep(700);
     check('cat prompt fail: no picker, error shown, annotation rolled back',
       card._view === 'add'
       && root(card).querySelector('#og-add-toast')
@@ -1134,9 +1138,9 @@ const noAddedToast = card => {
     // Add from the list view (autocomplete caller): picker returns
     // to the list, item grouped under the chosen category.
     const { card } = makeCard({ delay: 60 });
-    await sleep(500);
+    await sleep(800);
     const addPromise = card._addItem('Kaffe');
-    await sleep(400);
+    await sleep(700);
     check('cat prompt list: picker opens from list view',
       card._view === 'categories' && text(card).includes('Kaffe'));
     catBtn(card, 'Skafferi').click();
@@ -1146,6 +1150,87 @@ const noAddedToast = card => {
       card._view === 'list' && text(card).includes('Skafferi')
       && text(card).includes('Kaffe')
       && card._masterCategories['kaffe'] === 'Skafferi');
+  }
+
+
+  {
+    // Edit-view picker has the same structure; Cancel changes
+    // nothing, Keep uncategorized clears the existing category.
+    const { card, callMsgs } = makeCard({ delay: 60 });
+    await sleep(800);
+    const menuBtn = [...root(card).querySelectorAll('.og-item-menu-btn')]
+      .find(b => b.closest('.og-item')
+        && b.closest('.og-item').textContent.includes('Bröd'));
+    menuBtn.click();
+    await sleep(30);
+    root(card).querySelector('#og-edit-cat-btn').click();
+    await sleep(30);
+    check('cat picker edit: app-like header, subtitle, footer, no Uncategorized row',
+      card._view === 'categories'
+      && text(card).includes('Choose a category for Bröd')
+      && root(card).querySelector('#og-cat-cancel').textContent === 'Cancel'
+      && root(card).querySelector('#og-cat-keep').textContent === 'Keep uncategorized'
+      && !catBtn(card, 'Uncategorized')
+      && catBtn(card, 'Mejeri').classList.contains('selected'));
+    root(card).querySelector('#og-cat-cancel').click();
+    await sleep(30);
+    check('cat picker edit: Cancel returns unchanged',
+      text(card).includes('Item Details')
+      && root(card).querySelector('#og-edit-cat-name').textContent === 'Mejeri'
+      && !callMsgs.some(m => m.type === 'ourgroceries_kiosk/set_item_category'));
+    root(card).querySelector('#og-edit-cat-btn').click();
+    await sleep(30);
+    root(card).querySelector('#og-cat-keep').click();
+    await sleep(150);
+    const setCalls = callMsgs.filter(
+      m => m.type === 'ourgroceries_kiosk/set_item_category');
+    check('cat picker edit: Keep uncategorized clears category',
+      text(card).includes('Item Details')
+      && root(card).querySelector('#og-edit-cat-name').textContent === 'Uncategorized'
+      && setCalls.length === 1 && setCalls[0].item_name === 'Bröd'
+      && setCalls[0].category_name === ''
+      && !card._masterCategories['bröd']);
+  }
+
+
+  /* 32. Copilot round: quantity name sent in full, rollback re-renders */
+  {
+    const { window, card, callMsgs } = makeCard({ delay: 60 });
+    await sleep(800);
+    root(card).querySelector('#og-add-trigger').click();
+    await sleep(50);
+    const input = root(card).querySelector('#og-add-input');
+    input.focus();
+    input.value = 'Kaffe (2)';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    input.dispatchEvent(new window.KeyboardEvent('keydown',
+      { key: 'Enter', bubbles: true }));
+    await sleep(700);
+    check('cat qty: picker subtitle shows base name',
+      card._view === 'categories'
+      && text(card).includes('Choose a category for Kaffe'));
+    catBtn(card, 'Skafferi').click();
+    await sleep(150);
+    const setCalls = callMsgs.filter(
+      m => m.type === 'ourgroceries_kiosk/set_item_category');
+    check('cat qty: full quantity name sent so list item matches',
+      setCalls.length === 1 && setCalls[0].item_name === 'Kaffe (2)'
+      && card._masterCategories['kaffe'] === 'Skafferi');
+  }
+  {
+    const failOnce = { 'ourgroceries_kiosk/set_item_category': 1 };
+    const { card } = makeCard({ delay: 60, failOnce });
+    await sleep(800);
+    const addPromise = card._addItem('Kaffe');
+    await sleep(700);
+    catBtn(card, 'Skafferi').click();
+    await sleep(300);
+    await addPromise;
+    check('cat rollback: list re-rendered without rejected category',
+      card._view === 'list' && !card._masterCategories['kaffe']
+      && !text(card).includes('Skafferi')
+      && text(card).includes('Uncategorized')
+      && text(card).includes('Failed to set category for "Kaffe"'));
   }
 
   console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURES`);
