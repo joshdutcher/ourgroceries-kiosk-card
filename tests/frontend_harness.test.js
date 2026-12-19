@@ -959,6 +959,40 @@ const noAddedToast = card => {
   }
 
 
+  /* 29b. Bulk delete serializes with in-flight toggles */
+  {
+    const { card, getItems } = makeCard({ delay: 150, initialItems: [
+      { id: 'i1', name: 'Bröd', crossed_off: true, crossed_off_at: 1,
+        category_id: 'c1', note: '', photo_id: '' },
+      { id: 'i2', name: 'Ägg', crossed_off: true, crossed_off_at: 2,
+        category_id: 'c1', note: '', photo_id: '' },
+    ] });
+    await sleep(1200);
+    root(card).querySelector('.og-crossed-name').click(); // uncross Bröd
+    await sleep(30);
+    const deletePromise = card._deleteCrossedOff();
+    await deletePromise;
+    await sleep(300);
+    check('serialize delete: restored item survives, crossed item deleted',
+      card._items.some(i => i.name === 'Bröd' && !i.crossed_off)
+      && !card._items.some(i => i.name === 'Ägg')
+      && getItems().some(i => i.name === 'Bröd' && !i.crossed_off)
+      && !getItems().some(i => i.name === 'Ägg'));
+  }
+  {
+    const { card, getItems } = makeCard({ delay: 150 });
+    await sleep(1200);
+    root(card).querySelector('.og-item-content').click(); // cross Bröd
+    await sleep(30);
+    const deletePromise = card._deleteCrossedOff();
+    await deletePromise;
+    await sleep(300);
+    check('serialize delete: cross-off in flight is deleted, not hidden',
+      !card._items.some(i => i.name === 'Bröd')
+      && !getItems().some(i => i.name === 'Bröd'));
+  }
+
+
   /* 30. Queued toggle/remove keep their originating list */
   {
     const { card, callMsgs, itemsByList } = makeCard({ delay: 150,

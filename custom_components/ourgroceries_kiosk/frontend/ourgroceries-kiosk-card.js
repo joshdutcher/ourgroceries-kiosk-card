@@ -1300,7 +1300,7 @@ class OurGroceriesKioskCard extends HTMLElement {
     const item = (this._currentListId === listId
       ? this._items.find(i => i.id === itemId) : null)
       || (context && context.item);
-    if (!item || item.pending) return;
+    if (!item || item.pending || item.deleted) return;
     const previous = item.crossed_off;
     const previousAt = item.crossed_off_at;
     this._bumpItemsGenerationIfCurrent(listId);
@@ -1335,38 +1335,85 @@ class OurGroceriesKioskCard extends HTMLElement {
   async _deleteCrossedOff() {
     if (!this._currentListId) return;
     const listId = this._currentListId;
-    // Remember exactly what was removed, and where, so a failure
-    // rolls back only those entries — not changes made meanwhile
-    // (e.g. a successfully added item), and never into another list
-    // opened in the meantime.
-    const removed = [];
-    this._items.forEach((item, index) => {
-      if (item.crossed_off) removed.push({ item, index });
-    });
-    this._beginMutation(listId);
-    this._itemsGeneration += 1;
-    this._items = this._items.filter(i => !i.crossed_off);
-    this._refreshAddViewItems();
-    this._renderListItems();
+    // Serialize with item mutations: an uncross still in flight
+    // means the server still sees the item as crossed off, so
+    // deleting now would permanently remove an item the user just
+    // restored (and a cross-off in flight could survive on the
+    // server while vanishing locally).  Register the bulk
+    // operation in every current item's chain first, so later
+    // same-item mutations queue behind the deletion instead of
+    // overtaking it, then wait for everything that preceded it
+    // and recompute the crossed-off set from settled state.
+    const captured = [...this._items];
+    const prior = captured
+      .map(i => this._itemMutationChains[i.id])
+      .filter(Boolean);
+    let releaseBulk;
+    const bulk = new Promise(resolve => { releaseBulk = resolve; });
+    captured.forEach(item => this._registerItemChain(item.id, bulk));
     try {
-      await this._ws('ourgroceries_kiosk/delete_crossed_off', { list_id: listId });
-      this._saveSnapshot();
-    } catch (err) {
-      console.error('OG Kiosk: delete crossed off failed', err);
-      this._bumpItemsGenerationIfCurrent(listId);
-      if (this._currentListId === listId) {
-        const restored = [...this._items];
-        for (const { item, index } of removed) {
-          if (!restored.some(i => i.id === item.id)) {
-            restored.splice(Math.min(index, restored.length), 0, item);
-          }
+      if (prior.length > 0) await Promise.allSettled(prior);
+      // Mutations that started while waiting (e.g. on an item
+      // added meanwhile) must settle too; loop until the list is
+      // quiet, then proceed synchronously so nothing new can
+      // slip in before the delete command.
+      for (;;) {
+        await this._waitForMutations(listId);
+        // Only items added meanwhile can still be busy: captured
+        // items' later mutations queue behind this deletion.
+        const busy = (this._currentListId === listId
+          ? this._items : []).filter(item =>
+            !captured.includes(item)
+            && (this._itemMutationPending[item.id] || 0) > 0);
+        if (busy.length === 0
+            && !this._pendingMutationsByList[listId]) break;
+        await Promise.allSettled(busy
+          .map(i => this._itemMutationChains[i.id]).filter(Boolean));
+      }
+      const source = this._currentListId === listId
+        ? this._items : captured;
+      // Remember exactly what was removed, and where, so a
+      // failure rolls back only those entries — not changes made
+      // meanwhile (e.g. a successfully added item), and never
+      // into another list opened in the meantime.
+      const removed = [];
+      source.forEach((item, index) => {
+        if (item.crossed_off && !item.deleted) {
+          removed.push({ item, index });
         }
-        this._items = restored;
-        this._refreshAddViewItems();
-        this._renderListItemsIfCurrent(listId);
+      });
+      if (removed.length === 0) return;
+      this._beginMutation(listId);
+      try {
+        if (this._currentListId === listId) {
+          this._itemsGeneration += 1;
+          this._items = this._items.filter(i => !i.crossed_off);
+          this._refreshAddViewItems();
+          this._renderListItems();
+        }
+        await this._ws('ourgroceries_kiosk/delete_crossed_off',
+          { list_id: listId });
+        removed.forEach(({ item }) => { item.deleted = true; });
+        this._saveSnapshot();
+      } catch (err) {
+        console.error('OG Kiosk: delete crossed off failed', err);
+        this._bumpItemsGenerationIfCurrent(listId);
+        if (this._currentListId === listId) {
+          const restored = [...this._items];
+          for (const { item, index } of removed) {
+            if (!restored.some(i => i.id === item.id)) {
+              restored.splice(Math.min(index, restored.length), 0, item);
+            }
+          }
+          this._items = restored;
+          this._refreshAddViewItems();
+          this._renderListItemsIfCurrent(listId);
+        }
+      } finally {
+        this._endMutation(listId);
       }
     } finally {
-      this._endMutation(listId);
+      releaseBulk();
     }
   }
 
@@ -1378,12 +1425,14 @@ class OurGroceriesKioskCard extends HTMLElement {
     // re-evaluate which captured items are actually crossed off.
     // The bulk action belongs to its originating list even if the
     // user navigates away while it waits.
-    const captured = this._items.filter(i => i.crossed_off && !i.pending);
+    const captured = this._items.filter(
+      i => i.crossed_off && !i.pending && !i.deleted);
     const prior = captured
       .map(i => this._itemMutationChains[i.id])
       .filter(Boolean);
     if (prior.length > 0) await Promise.allSettled(prior);
-    const crossed = captured.filter(i => i.crossed_off && !i.pending);
+    const crossed = captured.filter(
+      i => i.crossed_off && !i.pending && !i.deleted);
     if (crossed.length === 0) return;
     const memberships = crossed.map(
       item => this._beginMembership(listName, item.name, true));
