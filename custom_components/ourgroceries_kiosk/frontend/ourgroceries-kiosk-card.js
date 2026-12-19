@@ -196,6 +196,14 @@ class OurGroceriesKioskCard extends HTMLElement {
     this._view = 'loading'; // loading, wizard, lists, list, add, edit, categories, settings
     this._editingItem = null;
     this._editItemCategory = null;
+    // Category picker opened by adding an uncategorized item: where
+    // to return afterwards, plus a queue when several uncategorized
+    // adds settle while the picker is already open.
+    this._categoryPickerReturn = null;
+    this._categoryPromptQueue = [];
+    // Recent category choices, reapplied over categories replies
+    // whose fetch started before the choice was made.
+    this._recentCategoryChoices = {};
     this._settingsUnlocked = false;
     this._editNameDirty = false;
     this._autocompleteIdx = -1;
@@ -404,6 +412,19 @@ class OurGroceriesKioskCard extends HTMLElement {
 
   _applyCategories(catResult) {
     this._masterCategories = catResult.master_categories || {};
+    // A categories fetch that started before a category choice
+    // must not overwrite it when it lands afterwards.
+    const now = Date.now();
+    for (const [key, choice] of Object.entries(
+      this._recentCategoryChoices)) {
+      if (now - choice.at > 120000) {
+        delete this._recentCategoryChoices[key];
+      } else if (choice.category) {
+        this._masterCategories[key] = choice.category;
+      } else {
+        delete this._masterCategories[key];
+      }
+    }
     this._allCategories = catResult.categories || [];
     this._categoryNameToId = catResult.category_name_to_id || {};
     this._categoryIdMap = catResult.category_id_map || {};
@@ -1473,6 +1494,69 @@ class OurGroceriesKioskCard extends HTMLElement {
     } catch (_) {}
   }
 
+  // Category name for an item, matched on the base name so a
+  // quantity variant ("sallad (2)") finds the master entry
+  // ("sallad").  '' means Uncategorized.
+  _categoryForItem(name) {
+    const key = this._itemKey(name);
+    if (this._masterCategories[key]) return this._masterCategories[key];
+    const item = this._items.find(i => this._itemKey(i.name) === key);
+    return (item && item.category_id
+      && this._categoryIdMap[item.category_id]) || '';
+  }
+
+  // Adding an item without a category opens the category picker
+  // for it, so the category can be set right away instead of via
+  // Item Details later.  Called only after the add has succeeded
+  // server-side: the master entry then exists, so the category
+  // choice cannot be lost, and a failed add never opens the
+  // picker.  If the user has already moved on (another list, edit,
+  // settings) the picker does not yank them back.
+  _maybePromptCategory(prompt) {
+    if (this._categoryForItem(prompt.name)) return;
+    if (this._view === 'categories') {
+      const queued = this._categoryPromptQueue.some(
+        p => p.listId === prompt.listId
+          && this._itemKey(p.name) === this._itemKey(prompt.name));
+      if (!queued) this._categoryPromptQueue.push(prompt);
+      return;
+    }
+    if (this._currentListId !== prompt.listId) return;
+    if (this._view !== 'add' && this._view !== 'list') return;
+    const root = this._getRoot();
+    const input = root && root.querySelector('#og-add-input');
+    this._editingItem = { name: prompt.name };
+    this._editItemCategory = 'Uncategorized';
+    this._renderCategoryPicker({
+      name: prompt.name,
+      listId: prompt.listId,
+      returnView: this._view,
+      // Preserve whatever is typed right now (usually the text
+      // that was just chosen, fully selected) so returning from
+      // the picker lands exactly where the user left off.
+      inputValue: input ? input.value : '',
+    });
+  }
+
+  _openNextCategoryPrompt() {
+    const next = this._categoryPromptQueue.shift();
+    if (next) this._maybePromptCategory(next);
+  }
+
+  // Leave the add-prompt picker (back, Uncategorized, or a chosen
+  // category) and return to the view the add came from.
+  _closeCategoryPicker(context) {
+    this._categoryPickerReturn = null;
+    this._editingItem = null;
+    if (context.returnView === 'add'
+      && this._currentListId === context.listId) {
+      this._showAddView({ inputValue: context.inputValue });
+    } else {
+      this._renderListView();
+    }
+    this._openNextCategoryPrompt();
+  }
+
   async _addItem(name) {
     if (!this._currentListId) return;
     const listId = this._currentListId;
@@ -1494,6 +1578,16 @@ class OurGroceriesKioskCard extends HTMLElement {
         // optimistic annotation, and treating that as pre-existing
         // would keep the annotation even if every add fails.
         count: 0, succeeded: 0, wasOnList, localRow: false,
+        // Prompt for a category only when this add actually puts a
+        // new, uncategorized item on the list.  A duplicate tap
+        // that merely raises the quantity of an item already on
+        // the list does not prompt again — it already had its
+        // chance when first added.  The prompt is claimed by the
+        // first overlapping tap that succeeds, so a failed first
+        // tap does not lose it when a second tap lands the item.
+        prompt: (!existing && !wasOnList && !this._categoryForItem(name))
+          ? { name: parsed.baseName, listId } : null,
+        promptClaimed: false,
       });
     pending.count += 1;
     this._pendingAddCountByList[listId] =
@@ -1615,6 +1709,14 @@ class OurGroceriesKioskCard extends HTMLElement {
       this._endMembership(membership);
       this._endMutation(listId);
     }
+    // Uncategorized item landed: offer the category picker now
+    // that the master entry exists server-side.  The items refresh
+    // below waits for mutations, so a category chosen in the
+    // picker is applied before the refresh reads the list back.
+    if (succeeded && pending.prompt && !pending.promptClaimed) {
+      pending.promptClaimed = true;
+      this._maybePromptCategory(pending.prompt);
+    }
     // Replace temporary rows with real server data once the last
     // overlapping add settles (also after a failure, so a succeeded
     // overlapping add does not stay a pending temporary row).
@@ -1702,7 +1804,7 @@ class OurGroceriesKioskCard extends HTMLElement {
 
   /* ---- Add View ---- */
 
-  _showAddView() {
+  _showAddView(restore = null) {
     const root = this._getRoot();
     if (!root) return;
     this._setView('add');
@@ -1728,13 +1830,29 @@ class OurGroceriesKioskCard extends HTMLElement {
 
     this._bindAddViewEvents();
 
-    // Auto-focus the input
+    // Auto-focus the input.  Returning from the category picker
+    // restores the typed text fully selected, so the next item
+    // typed replaces it exactly as if the picker never opened.
     const input = root.querySelector('#og-add-input');
-    if (input) setTimeout(() => input.focus(), 50);
+    if (input && restore && restore.inputValue) {
+      input.value = restore.inputValue;
+      const clearBtn = root.querySelector('#og-add-clear');
+      if (clearBtn) clearBtn.classList.remove('hidden');
+    }
+    if (input) setTimeout(() => {
+      input.focus();
+      if (restore && restore.inputValue) {
+        input.select();
+        try { input.setSelectionRange(0, input.value.length); } catch (_) {}
+      }
+    }, 50);
 
     // Populate item list on next frame so the header paints immediately
     requestAnimationFrame(() => {
       this._populateAddViewItems();
+      if (input && input.value.trim()) {
+        this._filterAddViewItems(input.value.trim());
+      }
       this._applyAdminAddViewHeight();
     });
   }
@@ -2166,9 +2284,13 @@ class OurGroceriesKioskCard extends HTMLElement {
 
   /* ---- Category Picker ---- */
 
-  _renderCategoryPicker() {
+  // Without a return context the picker belongs to Item Details
+  // and returns there; with one it was opened by adding an
+  // uncategorized item and returns to the add/list view.
+  _renderCategoryPicker(returnContext = null) {
     const root = this._getRoot();
     if (!root) return;
+    this._categoryPickerReturn = returnContext;
     this._setView('categories');
 
     let categories = this._allCategories.length > 0
@@ -2185,7 +2307,8 @@ class OurGroceriesKioskCard extends HTMLElement {
           <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
           <span>Back</span>
         </button>
-        <span class="og-category-header-title">Categories</span>
+        <span class="og-category-header-title">${returnContext
+          ? this._escHtml(returnContext.name) : 'Categories'}</span>
         <span class="og-category-header-spacer"></span>
       </div>
       <div class="og-category-list">
@@ -2204,7 +2327,10 @@ class OurGroceriesKioskCard extends HTMLElement {
     root.innerHTML = html;
 
     root.querySelector('#og-cat-back').addEventListener('click', () => {
-      this._renderEditView();
+      // Back from the add prompt skips categorization entirely:
+      // the item stays Uncategorized, nothing is sent.
+      if (returnContext) this._closeCategoryPicker(returnContext);
+      else this._renderEditView();
     });
 
     root.querySelectorAll('.og-category-item').forEach(btn => {
@@ -2213,32 +2339,67 @@ class OurGroceriesKioskCard extends HTMLElement {
   }
 
   async _handleCategorySelect(categoryName) {
-    if (!this._editingItem) return;
+    const returnContext = this._categoryPickerReturn;
+    if (!this._editingItem && !returnContext) return;
+    const itemName = returnContext
+      ? returnContext.name : this._editingItem.name;
     const oldCategory = this._editItemCategory;
     this._editItemCategory = categoryName;
 
-    const itemKey = this._itemKey(this._editingItem.name);
+    const itemKey = this._itemKey(itemName);
     if (categoryName === 'Uncategorized') {
       delete this._masterCategories[itemKey];
     } else {
       this._masterCategories[itemKey] = categoryName;
     }
+    this._recentCategoryChoices[itemKey] = {
+      category: categoryName === 'Uncategorized' ? '' : categoryName,
+      at: Date.now(),
+    };
+    // Keep the list row's own category in step, so grouping is
+    // right immediately and survives a categories refresh that
+    // still carries the pre-choice master data.
+    const localItems = this._items.filter(
+      i => this._itemKey(i.name) === itemKey);
+    const oldCategoryIds = localItems.map(i => i.category_id);
+    const newCategoryId = categoryName === 'Uncategorized'
+      ? '' : (this._categoryNameToId[categoryName.toLowerCase()] || '');
+    localItems.forEach(i => { i.category_id = newCategoryId; });
 
-    this._renderEditView();
+    // Choosing Uncategorized in the add prompt is a skip: the item
+    // already has no category, so there is nothing to send.
+    const skipSend = returnContext
+      && categoryName === 'Uncategorized'
+      && oldCategory === 'Uncategorized';
 
-    const listId = this._currentListId || '';
+    if (returnContext) this._closeCategoryPicker(returnContext);
+    else this._renderEditView();
+    if (skipSend) return;
+
+    const listId = returnContext
+      ? returnContext.listId : (this._currentListId || '');
     this._beginMutation(listId);
     try {
       await this._ws('ourgroceries_kiosk/set_item_category', {
-        item_name: this._editingItem.name,
+        item_name: itemName,
         category_name: categoryName === 'Uncategorized' ? '' : categoryName,
         list_id: listId,
       });
+      this._saveSnapshot();
     } catch (err) {
       console.error('OG Kiosk: category change failed', err);
       if (oldCategory === 'Uncategorized') delete this._masterCategories[itemKey];
       else this._masterCategories[itemKey] = oldCategory;
+      delete this._recentCategoryChoices[itemKey];
+      localItems.forEach((item, idx) => {
+        item.category_id = oldCategoryIds[idx];
+      });
       this._editItemCategory = oldCategory;
+      if (returnContext && this._currentListId === listId) {
+        const message = `Failed to set category for "${itemName}"`;
+        if (this._view === 'add') this._showAddViewError(message);
+        else if (this._view === 'list') this._showStatus(message, 'error');
+      }
     } finally {
       this._endMutation(listId);
     }
