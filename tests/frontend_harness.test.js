@@ -993,6 +993,25 @@ const noAddedToast = card => {
   }
 
 
+  /* 29c. Duplicate add + remove of same row, both fail */
+  {
+    const failOnce = {};
+    const { card, getItems } = makeCard({ delay: 150, failOnce });
+    await sleep(1200);
+    failOnce['ourgroceries_kiosk/add_item'] = 1;
+    failOnce['ourgroceries_kiosk/remove_item'] = 1;
+    const addPromise = card._addItem('Bröd'); // optimistic Bröd (2)
+    await sleep(30);
+    const removePromise = card._removeItem('i1');
+    await Promise.allSettled([addPromise, removePromise]);
+    await sleep(600);
+    check('serialize add/remove: both fail restores original quantity',
+      card._items.some(i => i.name === 'Bröd' && !i.crossed_off)
+      && !card._items.some(i => i.name === 'Bröd (2)')
+      && getItems().some(i => i.name === 'Bröd'));
+  }
+
+
   /* 30. Queued toggle/remove keep their originating list */
   {
     const { card, callMsgs, itemsByList } = makeCard({ delay: 150,
