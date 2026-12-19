@@ -2313,11 +2313,14 @@ class OurGroceriesKioskCard extends HTMLElement {
       <div class="og-category-picker">
       <div class="og-category-picker-header">
         <div class="og-category-header-row">
-          <button id="og-cat-cancel" class="og-category-cancel-btn">Cancel</button>
-          <span class="og-category-header-title">Choose a category</span>
+          <button id="og-cat-back" class="og-category-back-btn" aria-label="Back">
+            <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+            <span>Back</span>
+          </button>
+          <span class="og-category-header-title">${this._escHtml(itemName)}</span>
           <span class="og-category-header-spacer"></span>
         </div>
-        <div class="og-category-header-subtitle">Choose a category for <strong>${this._escHtml(itemName)}</strong></div>
+        <div class="og-category-header-subtitle">Choose a category</div>
       </div>
       <div class="og-category-list">
     `;
@@ -2339,8 +2342,8 @@ class OurGroceriesKioskCard extends HTMLElement {
       </div>`;
     root.innerHTML = html;
 
-    root.querySelector('#og-cat-cancel').addEventListener('click', () => {
-      // Cancel skips categorization entirely: the item keeps
+    root.querySelector('#og-cat-back').addEventListener('click', () => {
+      // Back skips categorization entirely: the item keeps
       // whatever category it had, nothing is sent.
       if (returnContext) this._closeCategoryPicker(returnContext);
       else this._renderEditView();
@@ -3529,7 +3532,8 @@ class OurGroceriesKioskCard extends HTMLElement {
       .og-category-header-row {
         display: flex; align-items: center;
       }
-      .og-category-cancel-btn {
+      .og-category-back-btn {
+        display: flex; align-items: center; gap: 2px;
         border: none; background: transparent;
         color: var(--text-on-accent);
         cursor: pointer; text-align: left;
@@ -3537,11 +3541,12 @@ class OurGroceriesKioskCard extends HTMLElement {
         padding: 8px 4px; touch-action: manipulation;
         min-width: 76px;
       }
-      .og-category-cancel-btn:active { opacity: 0.7; }
+      .og-category-back-btn:active { opacity: 0.7; }
       .og-category-header-title {
         flex: 1; text-align: center;
         font-size: 20px; font-weight: 700;
         color: var(--text-on-accent);
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       }
       .og-category-header-spacer { min-width: 76px; }
       .og-category-header-subtitle {

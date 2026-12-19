@@ -510,8 +510,8 @@ const noAddedToast = card => {
     // the add has landed; back skips categorization.
     check('new item: category picker opens after add lands',
       card._view === 'categories' && text(card).includes('Kardemumma')
-      && !!root(card).querySelector('#og-cat-cancel'));
-    root(card).querySelector('#og-cat-cancel').click();
+      && !!root(card).querySelector('#og-cat-back'));
+    root(card).querySelector('#og-cat-back').click();
     await sleep(120);
     const input2 = root(card).querySelector('#og-add-input');
     check('new item: back returns to add view, text kept + selected',
@@ -1025,9 +1025,9 @@ const noAddedToast = card => {
     check('cat prompt: picker opens for Kaffe after add lands',
       card._view === 'categories' && text(card).includes('Kaffe')
       && !!catBtn(card, 'Skafferi') && !catBtn(card, 'Uncategorized')
-      && text(card).includes('Choose a category')
-      && text(card).includes('Choose a category for Kaffe')
-      && root(card).querySelector('#og-cat-cancel').textContent === 'Cancel'
+      && root(card).querySelector('.og-category-header-title').textContent === 'Kaffe'
+      && root(card).querySelector('.og-category-header-subtitle').textContent === 'Choose a category'
+      && root(card).querySelector('#og-cat-back').textContent.includes('Back')
       && root(card).querySelector('#og-cat-keep').textContent === 'Keep uncategorized');
     catBtn(card, 'Skafferi').click();
     await sleep(150);
@@ -1154,7 +1154,7 @@ const noAddedToast = card => {
 
 
   {
-    // Edit-view picker has the same structure; Cancel changes
+    // Edit-view picker has the same structure; Back changes
     // nothing, Keep uncategorized clears the existing category.
     const { card, callMsgs } = makeCard({ delay: 60 });
     await sleep(800);
@@ -1165,16 +1165,17 @@ const noAddedToast = card => {
     await sleep(30);
     root(card).querySelector('#og-edit-cat-btn').click();
     await sleep(30);
-    check('cat picker edit: app-like header, subtitle, footer, no Uncategorized row',
+    check('cat picker edit: item-name title, subtitle, footer, no Uncategorized row',
       card._view === 'categories'
-      && text(card).includes('Choose a category for Bröd')
-      && root(card).querySelector('#og-cat-cancel').textContent === 'Cancel'
+      && root(card).querySelector('.og-category-header-title').textContent === 'Bröd'
+      && root(card).querySelector('.og-category-header-subtitle').textContent === 'Choose a category'
+      && root(card).querySelector('#og-cat-back').textContent.includes('Back')
       && root(card).querySelector('#og-cat-keep').textContent === 'Keep uncategorized'
       && !catBtn(card, 'Uncategorized')
       && catBtn(card, 'Mejeri').classList.contains('selected'));
-    root(card).querySelector('#og-cat-cancel').click();
+    root(card).querySelector('#og-cat-back').click();
     await sleep(30);
-    check('cat picker edit: Cancel returns unchanged',
+    check('cat picker edit: Back returns unchanged',
       text(card).includes('Item Details')
       && root(card).querySelector('#og-edit-cat-name').textContent === 'Mejeri'
       && !callMsgs.some(m => m.type === 'ourgroceries_kiosk/set_item_category'));
@@ -1206,9 +1207,9 @@ const noAddedToast = card => {
     input.dispatchEvent(new window.KeyboardEvent('keydown',
       { key: 'Enter', bubbles: true }));
     await sleep(700);
-    check('cat qty: picker subtitle shows base name',
+    check('cat qty: picker title shows base name',
       card._view === 'categories'
-      && text(card).includes('Choose a category for Kaffe'));
+      && root(card).querySelector('.og-category-header-title').textContent === 'Kaffe');
     catBtn(card, 'Skafferi').click();
     await sleep(150);
     const setCalls = callMsgs.filter(
