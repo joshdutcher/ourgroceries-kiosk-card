@@ -1529,6 +1529,7 @@ class OurGroceriesKioskCard extends HTMLElement {
     this._editItemCategory = 'Uncategorized';
     this._renderCategoryPicker({
       name: prompt.name,
+      fullName: prompt.fullName || prompt.name,
       listId: prompt.listId,
       returnView: this._view,
       // Preserve whatever is typed right now (usually the text
@@ -1586,7 +1587,7 @@ class OurGroceriesKioskCard extends HTMLElement {
         // first overlapping tap that succeeds, so a failed first
         // tap does not lose it when a second tap lands the item.
         prompt: (!existing && !wasOnList && !this._categoryForItem(name))
-          ? { name: parsed.baseName, listId } : null,
+          ? { name: parsed.baseName, fullName: name.trim(), listId } : null,
         promptClaimed: false,
       });
     pending.count += 1;
@@ -2296,20 +2297,27 @@ class OurGroceriesKioskCard extends HTMLElement {
     let categories = this._allCategories.length > 0
       ? [...this._allCategories]
       : [...new Set(Object.values(this._masterCategories))];
+    // No "Uncategorized" row: the footer button covers it, like
+    // the native app.  In Item Details it clears the category.
+    categories = categories.filter(cat => cat !== 'Uncategorized');
     categories.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-    if (!categories.includes('Uncategorized')) categories.push('Uncategorized');
 
     const currentCat = this._editItemCategory || 'Uncategorized';
+    const itemName = returnContext
+      ? returnContext.name
+      : (this._editingItem
+        ? this._parseQuantity(this._editingItem.name.trim()).baseName
+        : '');
 
     let html = `
+      <div class="og-category-picker">
       <div class="og-category-picker-header">
-        <button id="og-cat-back" class="og-category-back-btn" aria-label="Back">
-          <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
-          <span>Back</span>
-        </button>
-        <span class="og-category-header-title">${returnContext
-          ? this._escHtml(returnContext.name) : 'Categories'}</span>
-        <span class="og-category-header-spacer"></span>
+        <div class="og-category-header-row">
+          <button id="og-cat-cancel" class="og-category-cancel-btn">Cancel</button>
+          <span class="og-category-header-title">Choose a category</span>
+          <span class="og-category-header-spacer"></span>
+        </div>
+        <div class="og-category-header-subtitle">Choose a category for <strong>${this._escHtml(itemName)}</strong></div>
       </div>
       <div class="og-category-list">
     `;
@@ -2323,14 +2331,25 @@ class OurGroceriesKioskCard extends HTMLElement {
         </button>
       `;
     }
-    html += '</div>';
+    html += `
+      </div>
+      <div class="og-category-picker-footer">
+        <button id="og-cat-keep" class="og-category-keep-btn">Keep uncategorized</button>
+      </div>
+      </div>`;
     root.innerHTML = html;
 
-    root.querySelector('#og-cat-back').addEventListener('click', () => {
-      // Back from the add prompt skips categorization entirely:
-      // the item stays Uncategorized, nothing is sent.
+    root.querySelector('#og-cat-cancel').addEventListener('click', () => {
+      // Cancel skips categorization entirely: the item keeps
+      // whatever category it had, nothing is sent.
       if (returnContext) this._closeCategoryPicker(returnContext);
       else this._renderEditView();
+    });
+
+    root.querySelector('#og-cat-keep').addEventListener('click', () => {
+      // In the add prompt this is a skip; from Item Details it
+      // clears an existing category.
+      this._handleCategorySelect('Uncategorized');
     });
 
     root.querySelectorAll('.og-category-item').forEach(btn => {
@@ -2341,12 +2360,12 @@ class OurGroceriesKioskCard extends HTMLElement {
   async _handleCategorySelect(categoryName) {
     const returnContext = this._categoryPickerReturn;
     if (!this._editingItem && !returnContext) return;
-    const itemName = returnContext
+    const baseName = returnContext
       ? returnContext.name : this._editingItem.name;
     const oldCategory = this._editItemCategory;
     this._editItemCategory = categoryName;
 
-    const itemKey = this._itemKey(itemName);
+    const itemKey = this._itemKey(baseName);
     if (categoryName === 'Uncategorized') {
       delete this._masterCategories[itemKey];
     } else {
@@ -2361,6 +2380,12 @@ class OurGroceriesKioskCard extends HTMLElement {
     // still carries the pre-choice master data.
     const localItems = this._items.filter(
       i => this._itemKey(i.name) === itemKey);
+    // The backend matches the master entry by base name but the
+    // shopping-list item by full name, so send the list row's
+    // current name ("Milk (2)"), not the stripped base name.
+    const itemName = localItems.length > 0
+      ? localItems[0].name
+      : (returnContext ? returnContext.fullName : baseName);
     const oldCategoryIds = localItems.map(i => i.category_id);
     const newCategoryId = categoryName === 'Uncategorized'
       ? '' : (this._categoryNameToId[categoryName.toLowerCase()] || '');
@@ -2395,8 +2420,17 @@ class OurGroceriesKioskCard extends HTMLElement {
         item.category_id = oldCategoryIds[idx];
       });
       this._editItemCategory = oldCategory;
+      // Re-render so the rolled-back category is what shows, not
+      // the rejected choice until the next poll.
+      if (this._view === 'list') this._renderListItems();
+      else if (this._view === 'add') this._refreshAddViewItems();
+      else if (this._view === 'edit') {
+        const root = this._getRoot();
+        const el = root && root.querySelector('#og-edit-cat-name');
+        if (el) el.textContent = oldCategory;
+      }
       if (returnContext && this._currentListId === listId) {
-        const message = `Failed to set category for "${itemName}"`;
+        const message = `Failed to set category for "${baseName}"`;
         if (this._view === 'add') this._showAddViewError(message);
         else if (this._view === 'list') this._showStatus(message, 'error');
       }
@@ -3481,28 +3515,43 @@ class OurGroceriesKioskCard extends HTMLElement {
       }
 
       /* ---- Category picker ---- */
+      .og-category-picker {
+        display: flex; flex-direction: column;
+        flex: 1; min-height: 0;
+        /* Keep the footer on screen even when the card itself is
+           not height-constrained by the dashboard. */
+        max-height: calc(100dvh - 16px);
+      }
       .og-category-picker-header {
         background: var(--header-bg);
-        padding: 14px 16px;
-        display: flex; align-items: center;
-        min-height: 52px;
+        padding: 14px 16px 12px;
       }
-      .og-category-back-btn {
+      .og-category-header-row {
+        display: flex; align-items: center;
+      }
+      .og-category-cancel-btn {
         border: none; background: transparent;
         color: var(--text-on-accent);
-        cursor: pointer; display: flex; align-items: center; gap: 2px;
+        cursor: pointer; text-align: left;
         font-size: 17px; font-weight: 500;
         padding: 8px 4px; touch-action: manipulation;
+        min-width: 76px;
       }
-      .og-category-back-btn:active { opacity: 0.7; }
+      .og-category-cancel-btn:active { opacity: 0.7; }
       .og-category-header-title {
         flex: 1; text-align: center;
         font-size: 20px; font-weight: 700;
         color: var(--text-on-accent);
       }
-      .og-category-header-spacer { width: 60px; }
+      .og-category-header-spacer { min-width: 76px; }
+      .og-category-header-subtitle {
+        text-align: center;
+        font-size: 15px;
+        color: var(--text-on-accent);
+        margin-top: 4px;
+      }
       .og-category-list {
-        max-height: 70vh; overflow-y: auto;
+        flex: 1; min-height: 0; overflow-y: auto;
         -webkit-overflow-scrolling: touch;
       }
       .og-category-item {
@@ -3518,6 +3567,20 @@ class OurGroceriesKioskCard extends HTMLElement {
       .og-category-item:active { opacity: 0.7; }
       .og-category-item-name { flex: 1; }
       .og-category-check { color: var(--accent-color); flex-shrink: 0; }
+      .og-category-picker-footer {
+        display: flex; justify-content: flex-end;
+        padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px));
+        background: var(--page-bg);
+        border-top: 1px solid var(--divider-color);
+      }
+      .og-category-keep-btn {
+        border: none; background: transparent;
+        color: var(--accent-color);
+        cursor: pointer; text-align: right;
+        font-size: 17px; font-weight: 500;
+        padding: 8px 4px; touch-action: manipulation;
+      }
+      .og-category-keep-btn:active { opacity: 0.7; }
 
       /* ---- Confirm dialog ---- */
       .confirm-overlay {
