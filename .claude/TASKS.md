@@ -100,3 +100,4 @@
 | v0.1.11 | 2026-03-13 | Compact density styles, fix 'On X list' not appearing until next poll cycle |
 | v0.1.12 | 2026-03-18 | Comfortable density option between Default and Compact |
 | v0.1.13 | 2026-03-30 | Item notes and image thumbnails in list, add, and edit views |
+| v0.1.22 | 2026-12-27 | Signed photo URLs, pooled OurGroceries connection and caching (#14, #17) |
