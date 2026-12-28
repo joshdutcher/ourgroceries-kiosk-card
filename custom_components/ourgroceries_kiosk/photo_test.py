@@ -20,7 +20,7 @@ async def api(hass):
     """Register the view and WebSocket commands with a stubbed API."""
     assert await async_setup_component(hass, "http", {})
     assert await async_setup_component(hass, "websocket_api", {})
-    stub = AsyncMock()
+    stub = AsyncMock(spec=api_module.OurGroceriesAPI)
     stub.fetch_photo.return_value = (b"img", "image/png")
     items = [{"name": "Milk", "photo_id": "abc123"}, {"name": "Egg", "photo_id": ""}]
     stub.get_list_items.return_value = items
@@ -116,9 +116,9 @@ async def test_fetch_photo(
     client._logged_in = True
     real_get = api_module.aiohttp.ClientSession.get
 
-    def local_get(session, url):
+    def local_get(session, url, **kwargs):
         path = url.removeprefix("https://www.ourgroceries.com")
-        return real_get(session, server.make_url(path))
+        return real_get(session, server.make_url(path), **kwargs)
 
     with (
         patch.object(api_module.aiohttp.ClientSession, "get", local_get),
@@ -129,4 +129,5 @@ async def test_fetch_photo(
         else:
             with pytest.raises((ValueError, api_module.PhotoUnavailableError)):
                 await client.fetch_photo("p")
+    await client.close()
     assert relogin.await_count == logins
