@@ -614,7 +614,7 @@ class OurGroceriesKioskCard extends HTMLElement {
               <span class="og-item-name">${this._escHtml(item.name)}</span>
               ${note ? `<span class="og-item-note">${this._escHtml(note)}</span>` : ''}
             </div>
-            ${item.photo_id ? `<img class="og-item-thumb" src="/api/ourgroceries_kiosk/photo/${this._escAttr(item.photo_id)}" data-photo-id="${this._escAttr(item.photo_id)}" data-name="${this._escAttr(item.name)}" alt="" loading="lazy" />` : ''}
+            ${item.photo_url ? `<img class="og-item-thumb" src="${this._escAttr(item.photo_url)}" data-name="${this._escAttr(item.name)}" alt="" loading="lazy" />` : ''}
             <button class="og-item-menu-btn" data-id="${this._escAttr(item.id)}" aria-label="Edit">
               <svg viewBox="0 0 24 24" width="20" height="20"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg>
             </button>
@@ -641,7 +641,7 @@ class OurGroceriesKioskCard extends HTMLElement {
     container.querySelectorAll('.og-item-thumb').forEach(img => {
       img.addEventListener('click', (e) => {
         e.stopPropagation();
-        this._showImageLightbox(`/api/ourgroceries_kiosk/photo/${img.dataset.photoId}`, img.dataset.name);
+        this._showImageLightbox(img.getAttribute('src'), img.dataset.name);
       });
     });
 
@@ -888,7 +888,7 @@ class OurGroceriesKioskCard extends HTMLElement {
         seen.add(key);
         allItems.push({ name: name.trim(), addedCount: (mi && mi.added_count) || 0 });
       }
-      if (mi && mi.photo_id) photoMap[key] = mi.photo_id;
+      if (mi && mi.photo_url) photoMap[key] = mi.photo_url;
     }
     allItems.sort((a, b) => b.addedCount - a.addedCount);
     let html = '';
@@ -896,7 +896,7 @@ class OurGroceriesKioskCard extends HTMLElement {
       const name = entry.name;
       const key = name.toLowerCase();
       const lists = this._itemListMap[key] || [];
-      const photoId = photoMap[key] || '';
+      const photoUrl = photoMap[key] || '';
       const note = this._masterNotes[key] || '';
       let subtitle = '';
       if (lists.length === 1) {
@@ -911,7 +911,7 @@ class OurGroceriesKioskCard extends HTMLElement {
             ${note ? `<span class="og-add-view-note">${this._escHtml(note)}</span>` : ''}
             ${subtitle}
           </div>
-          ${photoId ? `<img class="og-add-view-thumb" src="/api/ourgroceries_kiosk/photo/${this._escAttr(photoId)}" alt="" loading="lazy" />` : ''}
+          ${photoUrl ? `<img class="og-add-view-thumb" src="${this._escAttr(photoUrl)}" alt="" loading="lazy" />` : ''}
         </button>
       `;
     }

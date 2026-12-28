@@ -1,9 +1,13 @@
 HA_COMPONENTS_DIR ?= /var/lib/homeassistant/homeassistant/custom_components
 
-.PHONY: lint clean deploy deploy-js
+.PHONY: lint test clean deploy deploy-js
 
 lint:
 	ruff check custom_components/
+
+## Needs: pip install pytest-homeassistant-custom-component ourgroceries
+test: lint
+	python3 -m pytest -q -o asyncio_mode=auto custom_components/
 
 clean:
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; true
