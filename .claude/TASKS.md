@@ -71,6 +71,9 @@
 - [ ] Batch `uncrossOffAll` into single backend call — currently fires N parallel `toggle_crossed_off` WS requests; add `uncross_all_items` backend command or serialize calls to avoid rate limits
 - [ ] Avoid full `innerHTML` replacement on poll-driven list refreshes — consider keyed diffing to only update changed rows, preventing scroll position loss and focus stealing
 
+### Security
+- [x] Photo proxy: require signed URLs, stop re-logging in on missing photos, serve image types only
+
 ### Project Hygiene
 - [ ] Add `screenshots/` directory with actual card screenshots (README references `screenshots/card.png` that doesn't exist)
 - [ ] Add `.env` to `.gitignore` (per global standards)
