@@ -43,6 +43,15 @@ _ITEM_LIST_MAP_TTL = 20
 # that follows a poll to reuse the current list instead of refetching it.
 _ITEMS_TTL = 5
 
+# Types safe to serve from Home Assistant's own origin (no HTML or SVG).
+_PHOTO_CONTENT_TYPES = frozenset(
+    {"image/avif", "image/gif", "image/jpeg", "image/png", "image/webp"}
+)
+
+
+class PhotoUnavailableError(Exception):
+    """The photo can't be served, and logging in again would not help."""
+
 
 def _auto_reauth(func: Callable[..., Coroutine[Any, Any, Any]]):
     """Decorator that retries an API call once after re-authenticating.
@@ -60,6 +69,8 @@ def _auto_reauth(func: Callable[..., Coroutine[Any, Any, Any]]):
         client_before = self._client
         try:
             return await func(self, *args, **kwargs)
+        except PhotoUnavailableError:
+            raise
         except Exception as first_err:
             _LOGGER.debug(
                 "OurGroceries call %s failed (%s), re-authenticating",
@@ -554,14 +565,27 @@ class OurGroceriesAPI:
 
     @_auto_reauth
     async def fetch_photo(self, photo_id: str) -> tuple[bytes, str]:
-        """Fetch a photo by ID. Returns (image_bytes, content_type)."""
+        """Fetch a photo by ID. Returns (image_bytes, content_type).
+
+        Only responses that look like an expired session (401/403 or the HTML
+        login page) trigger a re-login; a missing photo must not.
+        """
         client = await self._ensure_login()
         url = f"{_BASE_URL}/your-lists/photo/{photo_id}"
         cookies = {_AUTH_COOKIE: client._session_key}
         session = self._http_session()
         async with session.get(url, cookies=cookies) as resp:
-            if resp.status != 200:
+            if resp.status in (401, 403):
                 raise ValueError(f"Photo fetch failed: {resp.status}")
-            content_type = resp.content_type or "image/jpeg"
+            if resp.status != 200:
+                raise PhotoUnavailableError(f"status {resp.status}")
+            content_type = resp.content_type
+            if content_type == "text/html":
+                raise ValueError("Photo fetch returned the login page")
+            if content_type == "application/octet-stream":
+                # aiohttp's default when the header is missing
+                content_type = "image/jpeg"
+            if content_type not in _PHOTO_CONTENT_TYPES:
+                raise PhotoUnavailableError(f"type {content_type}")
             data = await resp.read()
             return data, content_type

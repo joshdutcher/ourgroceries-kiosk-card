@@ -5,11 +5,18 @@ import hashlib
 import logging
 import os
 import re
+import time
+from datetime import timedelta
 
 import voluptuous as vol
 from aiohttp import web
 from homeassistant.components import websocket_api
-from homeassistant.components.http import HomeAssistantView, StaticPathConfig
+from homeassistant.components.http import (
+    KEY_AUTHENTICATED,
+    HomeAssistantView,
+    StaticPathConfig,
+)
+from homeassistant.components.http.auth import async_sign_path
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
@@ -36,6 +43,12 @@ _LOGGER = logging.getLogger(__name__)
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "frontend")
 CARD_JS_PATH = os.path.join(FRONTEND_DIR, "ourgroceries-kiosk-card.js")
 CARD_URL = f"/{DOMAIN}/ourgroceries-kiosk-card.js"
+
+PHOTO_URL = f"/api/{DOMAIN}/photo"
+PHOTO_URLS_KEY = f"{DOMAIN}_photo_urls"
+PHOTO_URL_LIFETIME = timedelta(hours=24)
+# Reuse a signed URL for this long, so polls don't defeat the browser cache
+PHOTO_URL_REUSE_SECONDS = 12 * 3600
 
 
 def _js_cache_hash() -> str:
@@ -169,16 +182,60 @@ async def _async_register_lovelace_resource(
     hass.data["frontend_extra_module_url"].add(versioned_url)
 
 
-class OurGroceriesPhotoView(HomeAssistantView):
-    """Proxy OurGroceries item photos through HA."""
+def _signed_photo_url(
+    hass: HomeAssistant, refresh_token_id: str | None, photo_id: str
+) -> str:
+    """Return a signed photo URL tied to the requesting user's session."""
+    cache = hass.data.setdefault(PHOTO_URLS_KEY, {})
+    now = time.monotonic()
+    key = (refresh_token_id, photo_id)
+    if key in cache and cache[key][0] > now:
+        return cache[key][1]
+    for stale in [k for k, (reuse_until, _) in cache.items() if reuse_until <= now]:
+        del cache[stale]
+    url = async_sign_path(
+        hass,
+        f"{PHOTO_URL}/{photo_id}",
+        PHOTO_URL_LIFETIME,
+        refresh_token_id=refresh_token_id,
+    )
+    cache[key] = (now + PHOTO_URL_REUSE_SECONDS, url)
+    return url
 
-    url = "/api/ourgroceries_kiosk/photo/{photo_id}"
+
+def _with_photo_urls(hass: HomeAssistant, connection, items: list[dict]) -> list[dict]:
+    """Return copies of items with a signed photo_url for this connection."""
+    return [
+        {
+            **item,
+            "photo_url": _signed_photo_url(
+                hass, connection.refresh_token_id, item["photo_id"]
+            )
+            if item.get("photo_id")
+            else "",
+        }
+        for item in items
+    ]
+
+
+class OurGroceriesPhotoView(HomeAssistantView):
+    """Proxy OurGroceries item photos through HA.
+
+    <img> tags can't send auth headers, so the card uses signed URLs. Auth is
+    checked in get() rather than with requires_auth because that answers 401,
+    which HA counts as a failed login: a kiosk showing an expired URL could get
+    its IP banned. HA's camera view does the same.
+    """
+
+    url = f"{PHOTO_URL}/{{photo_id}}"
     name = "api:ourgroceries_kiosk:photo"
     requires_auth = False
 
     _PHOTO_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
     async def get(self, request: web.Request, photo_id: str) -> web.Response:
+        if not request.get(KEY_AUTHENTICATED, False):
+            return web.Response(status=403, text="Forbidden")
         if not self._PHOTO_ID_RE.match(photo_id):
             return web.Response(status=400, text="Invalid photo ID")
         hass = request.app["hass"]
@@ -188,7 +245,10 @@ class OurGroceriesPhotoView(HomeAssistantView):
             return web.Response(
                 body=data,
                 content_type=content_type,
-                headers={"Cache-Control": "public, max-age=86400"},
+                headers={
+                    "Cache-Control": "private, max-age=86400",
+                    "X-Content-Type-Options": "nosniff",
+                },
             )
         except Exception:
             return web.Response(status=404, text="Photo not found")
@@ -229,7 +289,9 @@ def _register_websocket_handlers(hass: HomeAssistant) -> None:
         api = _get_api(hass)
         try:
             items = await api.get_list_items(msg["list_id"])
-            connection.send_result(msg["id"], {"items": items})
+            connection.send_result(
+                msg["id"], {"items": _with_photo_urls(hass, connection, items)}
+            )
         except Exception as err:
             connection.send_error(msg["id"], "get_list_items_failed", str(err))
 
@@ -330,7 +392,10 @@ def _register_websocket_handlers(hass: HomeAssistant) -> None:
         api = _get_api(hass)
         try:
             data = await api.get_categories()
-            connection.send_result(msg["id"], data)
+            master_items = _with_photo_urls(hass, connection, data["master_items"])
+            connection.send_result(
+                msg["id"], {**data, "master_items": master_items}
+            )
         except Exception as err:
             connection.send_error(
                 msg["id"], "get_categories_failed", str(err)
